@@ -168,6 +168,7 @@ pub const SPECS: &[Spec] = &[
     field!(1,"notch_theme","Theme","","Notch & notifications","theme", THEMES),
     field!(1,"notch_accent","Accent","Color of buttons, switches and the selected item","","accent", ACCENTS),
     field!(1,"reduce_motion","Reduce motion","Simple fades instead of bouncy animations. Also on when Windows asks for less motion.","","bool", &[]),
+    field!(1,"lyrics_online","Find lyrics online","The Music tab sends the song title, artist, album and length to lrclib.net to get synced lyrics","Music","bool", &[]),
     field!(4,"sounds","Sounds","Play a short sound for each alert","","bool", &[]),
     field!(4,"notifications_inside_notch","Keep notifications inside the notch","Show toasts and request cards inside the notch on every edge. Overrides Windows notifications in full screen.","","bool", &[]),
     field!(4,"toast_when_fullscreen","Use Windows notifications in full screen","Applies when Keep notifications inside the notch is off","","bool", &[]),

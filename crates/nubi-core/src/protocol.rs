@@ -75,7 +75,8 @@ pub struct Reply {
 // chrome-extension://<id>/`), which forwards them to the GUI as `{"browser": ...}` pipe frames.
 
 /// Largest native message accepted from the browser.
-pub const MAX_BROWSER_MSG: usize = 64 * 1024;
+// Leave room for the pipe envelope inside MAX_FRAME; caption tracks can exceed 64 KiB.
+pub const MAX_BROWSER_MSG: usize = 480 * 1024;
 const MAX_COOKIES: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -115,6 +116,41 @@ pub enum BrowserMsg {
         sync: bool,
     },
     DesktimeRevoke,
+    YoutubePlayback { playback: BrowserPlayback },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionSource {
+    Manual,
+    Asr,
+    None,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionCue {
+    pub start: f32,
+    pub dur: f32,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserPlayback {
+    /// Random per-page token, so tabs and browser profiles cannot share a clock by accident.
+    pub session: String,
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub position: f32,
+    pub playing: bool,
+    pub rate: f32,
+    /// Browser Date.now(), used to reject delayed messages rather than freshen an old clock.
+    pub sampled_at: u64,
+    pub source: CaptionSource,
+    /// Absent on clock-only updates; an empty array explicitly clears the caption track.
+    pub cues: Option<Vec<CaptionCue>>,
 }
 
 /// Pipe frame for a browser message; a HookMsg never has a `browser` key.
@@ -201,6 +237,25 @@ fn cookie_ok(c: &BrowserCookie) -> Result<(), &'static str> {
 }
 
 pub fn validate_browser_msg(m: &BrowserMsg) -> Result<(), String> {
+    if let BrowserMsg::YoutubePlayback { playback: p } = m {
+        let seconds = |v: f32| v.is_finite() && (0. ..=604_800.).contains(&v);
+        if p.session.is_empty() || p.session.len() > 80
+            || p.video_id.len() != 11 || !p.video_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || p.title.trim().is_empty() || p.title.len() > 2048 || p.channel.len() > 2048
+            || !seconds(p.position) || !p.rate.is_finite() || !(0. ..=16.).contains(&p.rate)
+        {
+            return Err("Invalid browser playback".into());
+        }
+        if let Some(cues) = &p.cues {
+            let text_bytes: usize = cues.iter().map(|cue| cue.text.len()).sum();
+            if cues.len() > 4096 || text_bytes > 400 * 1024
+                || (p.source == CaptionSource::None && !cues.is_empty())
+                || cues.iter().any(|cue| !seconds(cue.start) || !seconds(cue.dur) || cue.text.len() > 4096)
+            {
+                return Err("Invalid caption track".into());
+            }
+        }
+    }
     if let BrowserMsg::DesktimeSession { cookies, .. } = m {
         if cookies.len() > MAX_COOKIES {
             return Err("Too many cookies".into());

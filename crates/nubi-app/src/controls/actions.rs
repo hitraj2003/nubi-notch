@@ -37,7 +37,7 @@ pub fn keep_awake(on: bool) {
     unsafe { SetThreadExecutionState(flags) };
 }
 
-fn open(uri: &str) -> bool {
+pub fn open(uri: &str) -> bool {
     let wide: Vec<u16> = uri.encode_utf16().chain(Some(0)).collect();
     let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
     let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };

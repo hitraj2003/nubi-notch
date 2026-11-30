@@ -59,8 +59,12 @@ export global NotchData {
     in-out property <string> alert-body;
     in-out property <string> alert-kind;
     pure callback equalizer-height(float, int) -> float;
+    in-out property <string> keyboard-request;
+    in-out property <int> keyboard-option: -1;
+    callback request-key(string, bool) -> bool;
     callback answer(string, string);
     callback choose(string, int);
+    callback select-option(string, int);
     callback custom(string, string);
     callback submit-custom(string, string);
     callback submit(string);

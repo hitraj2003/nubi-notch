@@ -2870,6 +2870,7 @@ dependencies = [
  "tray-icon",
  "ureq",
  "windows",
+ "windows-core",
  "windows-link",
  "windows-sys 0.59.0",
 ]

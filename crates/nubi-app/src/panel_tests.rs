@@ -319,7 +319,7 @@ fn compiled_workflows(check_escape: bool) {
     render(&window, 1., 1100, 760, None);
     eprintln!("panel: first rendered");
     assert_eq!(panel.global::<NotchData>().get_pending_count(), 1);
-    click(&window, 146., 190.);
+    click(&window, 146., 182.);
     assert_eq!(
         permission.try_recv().unwrap().decision,
         "allow",

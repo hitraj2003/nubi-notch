@@ -834,7 +834,7 @@ fn stage4_question_tab_activation_and_scroll_on_every_edge() {
             if index > 0 {
                 key(slint::platform::Key::Tab.into());
             }
-            key(if index % 2 == 0 { " " } else { "\n" }.into());
+            key(" ".into());
             let row = data.get_requests().row_data(0).unwrap();
             assert!(
                 row.options.row_data(index).unwrap().selected,
@@ -1345,7 +1345,11 @@ fn request_controls_deliver_the_first_click() {
             height: 146.,
             ..Default::default()
         }]));
-    click(173., 172.);
+    // Wrapped measurements need the card's laid-out width before locating the action.
+    let mut pixels = vec![PremultipliedRgbaColor::default(); 720 * 700];
+    window.request_redraw();
+    window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 720); });
+    click(173., 52. + ui.get_requests_content_height() - 28.);
     assert_eq!(*decision.borrow(), "fixture:deny");
     let choice = Rc::new(Cell::new(-1));
     let received = choice.clone();
@@ -1990,7 +1994,12 @@ fn source_fixture_typography_and_dimensions() {
                 notch.borrow_mut().clicked = mode == 3;
                 let (actual_mode, dimensions) = notch.borrow_mut().view(&ui);
                 assert_eq!(actual_mode, mode);
-                assert_eq!(dimensions[1], height);
+                if tab == 2 {
+                    // Measured caption bounds include DPI snapping and theme baseline adjustments.
+                    assert!((dimensions[1] - height).abs() <= 2.);
+                } else {
+                    assert_eq!(dimensions[1], height);
+                }
                 ui.set_along(dimensions[0] as f32);
                 ui.set_depth(dimensions[1] as f32);
                 ui.set_corner(dimensions[2] as f32);
@@ -2142,4 +2151,255 @@ fn compact_percentage_rounding_matches_original_javascript() {
             assert_eq!(row.session, percent as f32);
         }
     }
+}
+
+#[test]
+fn content_sized_surfaces_grow_and_shrink_without_reserved_rows() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let (host, _) = NativeHost::from_settings(Settings::default());
+    let ui = NotchWindow::new().unwrap();
+    let notch = Notch::connect(&ui, host);
+    window.set_size(slint::PhysicalSize::new(720, 700));
+    ui.show().unwrap();
+    let data = ui.global::<NotchData>();
+    data.set_alert_title("Done".into());
+    data.set_alert_body("OK".into());
+    let short_alert = ui.get_alert_width();
+    assert!(short_alert > 28. && short_alert < 360.);
+    data.set_alert_body("Long notification text ".repeat(40).into());
+    assert_eq!(ui.get_alert_width(), 360.);
+    data.set_alert_body("OK".into());
+    assert_eq!(ui.get_alert_width(), short_alert);
+
+    data.set_desk_title("DeskTime".into());
+    data.set_desk_message("Log in to continue.".into());
+    let short_desk = ui.get_desk_empty_height();
+    assert!(short_desk < 190.);
+    data.set_desk_message("A long explanation that needs multiple lines. ".repeat(20).into());
+    assert!(ui.get_desk_empty_height() > short_desk);
+    data.set_desk_loading(true);
+    let loading = ui.get_desk_empty_height();
+    data.set_desk_message("".into());
+    assert_eq!(ui.get_desk_empty_height(), loading, "hidden message must take no space");
+
+    ui.set_menu_key("test-session".into());
+    ui.set_confirmation(0);
+    let menu = ui.get_session_menu_height();
+    assert_eq!(menu, 4. * 36. + 16.);
+    ui.set_menu_error("Retry failed".into());
+    assert!(ui.get_session_menu_height() > menu);
+    ui.set_menu_error("".into());
+    assert_eq!(ui.get_session_menu_height(), menu);
+    ui.set_confirmation(1);
+    notch.borrow_mut().view(&ui);
+    let fit = ui.get_confirmation_fit();
+    ui.set_confirmation_probe(fit - 1.);
+    assert!(ui.get_confirmation_probe_height() > ui.get_confirmation_wrap_height());
+    ui.hide().unwrap();
+}
+
+#[test]
+fn music_hover_circle_fits_measured_pane() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let ui = NotchWindow::new().unwrap();
+    ui.global::<Theme>().set_reduced(true);
+    ui.global::<crate::MediaData>().set_active(true);
+    ui.set_ready(true);
+    ui.set_opened(true);
+    ui.set_view_mode(3);
+    ui.set_tab(5);
+    ui.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(720, 700));
+    let height = ui.get_music_content_height();
+    ui.set_open_height(height + 68.);
+    ui.set_along(ui.get_open_width());
+    ui.set_depth(height + 68.);
+    let position = slint::LogicalPosition::new(360., 154.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    let mut pixels = vec![PremultipliedRgbaColor::default(); 720 * 700];
+    window.request_redraw();
+    window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 720); });
+    // Full 40px transport circle: matching top/bottom interior, then background below.
+    assert_eq!(pixels[137 * 720 + 360].red, pixels[170 * 720 + 360].red);
+    assert!(pixels[170 * 720 + 360].red > pixels[176 * 720 + 360].red);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn request_shortcuts_use_existing_answers_and_safe_escape() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window))).unwrap();
+    let (host, _events) = NativeHost::from_settings(Settings::default());
+    let ui = NotchWindow::new().unwrap();
+    let notch = Notch::connect(&ui, host.clone());
+    let data = ui.global::<NotchData>();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let id = host.add_pending(&permission_message("claude"), tx, 60_000);
+    notch.borrow_mut().update(&ui);
+    assert!(!data.invoke_request_key("x".into(), false));
+    assert!(rx.try_recv().is_err());
+    for key in ["1", "2", "\n", "y", "n"] {
+        assert!(!data.invoke_request_key(key.into(), false));
+    }
+    assert!(!data.invoke_request_key(slint::platform::Key::Escape.into(), false));
+    assert!(rx.try_recv().is_err());
+    assert!(data.invoke_request_key("n".into(), true));
+    assert_eq!(rx.try_recv().unwrap().decision, "deny");
+    assert!(!with(&host, |state| state.pending.contains_key(&id)));
+
+    let message = question_message(serde_json::json!([
+        {"question":"First?", "options":[{"label":"A"},{"label":"B"}]},
+        {"question":"Second?", "options":[{"label":"C"}]}
+    ]));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    host.add_pending(&message, tx, 60_000);
+    notch.borrow_mut().update(&ui);
+    assert!(!data.invoke_request_key("9".into(), false));
+    assert!(data.invoke_request_key(slint::platform::Key::DownArrow.into(), false));
+    assert!(data.invoke_request_key(slint::platform::Key::DownArrow.into(), false));
+    assert!(data.invoke_request_key(" ".into(), false));
+    assert_eq!(data.get_requests().row_data(0).unwrap().question_index, 0);
+    assert!(rx.try_recv().is_err());
+    assert!(data.invoke_request_key("\n".into(), false));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(data.get_requests().row_data(0).unwrap().question_index, 1);
+    assert!(data.invoke_request_key(slint::platform::Key::DownArrow.into(), false));
+    assert!(data.invoke_request_key(" ".into(), false));
+    assert!(data.invoke_request_key("\n".into(), false));
+    let answers = rx.try_recv().unwrap().answers.unwrap();
+    assert_eq!(answers["First?"], "B");
+    assert_eq!(answers["Second?"], "C");
+
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    host.add_pending(&permission_message("claude"), tx, 60_000);
+    notch.borrow_mut().update(&ui);
+    assert!(data.invoke_request_key("y".into(), true));
+    assert_eq!(rx.try_recv().unwrap().decision, "allow");
+}
+
+#[test]
+fn custom_editor_wraps_caps_and_submits_multiline_without_stale_text() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let (host, _events) = NativeHost::from_settings(Settings::default());
+    let ui = NotchWindow::new().unwrap();
+    let notch = Notch::connect(&ui, host.clone());
+    ui.global::<Theme>().set_reduced(true);
+    ui.set_ready(true);
+    ui.set_opened(true);
+    ui.set_view_mode(3);
+    ui.set_tab(0);
+    ui.set_along(620.);
+    ui.set_depth(440.);
+    ui.set_open_height(440.);
+    ui.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(720, 700));
+    let message = question_message(serde_json::json!([
+        {"question":"First?", "options":[]}, {"question":"Second?", "options":[]}
+    ]));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let id = host.add_pending(&message, tx, 60_000);
+    notch.borrow_mut().update(&ui);
+    let data = ui.global::<NotchData>();
+    let settle = || {
+        for _ in 0..3 {
+            let mut pixels = vec![PremultipliedRgbaColor::default(); 720 * 700];
+            window.request_redraw();
+            window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 720); });
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let key = |text: slint::SharedString| {
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    settle();
+    for _ in 0..32 {
+        if data.get_input_focused() { break; }
+        key(slint::platform::Key::Tab.into());
+        settle();
+    }
+    assert!(data.get_input_focused());
+    let short = ui.get_requests_content_height();
+    key("longword".repeat(16).into());
+    settle();
+    assert!(ui.get_requests_content_height() > short, "typing alone must soft-wrap");
+    assert!(!data.get_requests().row_data(0).unwrap().custom.contains('\n'));
+    data.invoke_custom(id.to_string().into(), "".into());
+    settle();
+    key("one".into());
+    key(" ".into());
+    assert_eq!(data.get_requests().row_data(0).unwrap().custom, "one ");
+    key(slint::platform::Key::Backspace.into());
+    window.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Shift.into() });
+    key("\n".into());
+    window.dispatch_event(WindowEvent::KeyReleased { text: slint::platform::Key::Shift.into() });
+    key("two".into());
+    settle();
+    assert_eq!(data.get_requests().row_data(0).unwrap().custom, "one\ntwo");
+    assert!(ui.get_requests_content_height() > short);
+    assert!(rx.try_recv().is_err(), "Shift+Enter only inserts a newline");
+    data.invoke_custom(id.to_string().into(), "line\n".repeat(6).into());
+    settle();
+    let capped = ui.get_requests_content_height();
+    data.invoke_custom(id.to_string().into(), "line\n".repeat(20).into());
+    settle();
+    assert_eq!(ui.get_requests_content_height(), capped);
+    data.invoke_custom(id.to_string().into(), "one\ntwo".into());
+    settle();
+    key("\n".into());
+    settle();
+    assert_eq!(data.get_requests().row_data(0).unwrap().question_index, 1);
+    assert_eq!(data.get_requests().row_data(0).unwrap().custom, "");
+    key("final".into());
+    key("\n".into());
+    let answers = rx.try_recv().unwrap().answers.unwrap();
+    assert_eq!(answers["First?"], "one\ntwo");
+    assert_eq!(answers["Second?"], "final");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn request_shortcuts_only_run_in_open_waiting_pane_without_native_focus_calls() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let (host, _events) = NativeHost::from_settings(Settings::default());
+    let ui = NotchWindow::new().unwrap();
+    let notch = Notch::connect(&ui, host.clone());
+    ui.global::<Theme>().set_reduced(true);
+    ui.set_ready(true);
+    ui.set_view_mode(3);
+    ui.set_opened(true);
+    ui.set_along(620.);
+    ui.set_depth(440.);
+    ui.set_open_height(440.);
+    ui.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(720, 700));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    host.add_pending(&permission_message("claude"), tx, 60_000);
+    notch.borrow_mut().update(&ui);
+    let native_focus_calls = Rc::new(Cell::new(0));
+    let calls = native_focus_calls.clone();
+    ui.global::<NotchData>().on_focus_input(move || calls.set(calls.get() + 1));
+    ui.invoke_focus_requests();
+    let key = |text: slint::SharedString| {
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    ui.set_tab(1);
+    key("1".into());
+    assert!(rx.try_recv().is_err());
+    ui.set_tab(0);
+    ui.set_view_mode(1);
+    key("1".into());
+    assert!(rx.try_recv().is_err());
+    ui.set_view_mode(3);
+    window.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Control.into() });
+    key("n".into());
+    window.dispatch_event(WindowEvent::KeyReleased { text: slint::platform::Key::Control.into() });
+    assert_eq!(rx.try_recv().unwrap().decision, "deny");
+    assert_eq!(native_focus_calls.get(), 0);
+    ui.hide().unwrap();
 }

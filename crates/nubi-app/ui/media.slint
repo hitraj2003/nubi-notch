@@ -1,0 +1,195 @@
+// Music tab (Controls stage C): player on the left, synced lyrics on the right.
+// Plan: docs/plans/2026-11-29-controls-native.md, stage C. Data: media-data.slint.
+import { Theme } from "theme.slint";
+import { MediaData } from "media-data.slint";
+import { CtlIcon } from "controls.slint";
+
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <length> size: 36px;
+    in property <length> glyph: 18px;
+    in property <bool> filled;
+    in property <bool> on;
+    callback clicked();
+    width: self.size; height: self.size; border-radius: self.size / 2;
+    background: root.filled ? Theme.ctl-on : root.on ? Theme.row-hover : touch.pressed ? Theme.row-hover : touch.has-hover ? Theme.row : transparent;
+    animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
+    transform-scale: touch.pressed && !Theme.reduced ? 0.92 : 1;
+    animate transform-scale { duration: Theme.reduced ? 0ms : 200ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    CtlIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: root.glyph; height: root.glyph;
+        name: root.icon; colorize: root.filled ? Theme.ctl-on-ink : root.on ? Theme.ink : Theme.ink-2; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    accessible-role: button; accessible-label: root.label; accessible-action-default => { root.clicked(); }
+}
+
+export component MusicPane inherits Rectangle {
+    in property <bool> side;
+    // Player column: full width when lyrics are hidden or the notch is on a side edge.
+    // The side slot holds lyrics or the sound output panel, never both.
+    private property <bool> lyrics-shown: MediaData.show-lyrics || MediaData.show-output;
+    private property <bool> synced: MediaData.lyrics-state == 1;
+    private property <length> player-width: root.side || !root.lyrics-shown ? root.width : min(root.width, 320px);
+    private property <length> player-height: play.y + play.height;
+    // Lyrics sit beside the player at its height, or under it on a side edge.
+    out property <length> content-height: root.side && root.lyrics-shown ? root.player-height * 2 + 12px : root.player-height;
+
+    function clock(seconds: float) -> string {
+        if seconds < 0 { return "0:00"; }
+        return floor(seconds / 60) + ":" + (mod(floor(seconds), 60) < 10 ? "0" : "") + mod(floor(seconds), 60);
+    }
+
+    // Compact player: art and title, a progress row with times, then the transport row.
+    player := Rectangle {
+        x: root.side || root.lyrics-shown ? 0px : (root.width - self.width) / 2;
+        y: 0px;
+        animate x { duration: Theme.reduced ? 0ms : 250ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+        width: root.player-width; height: root.player-height;
+        art := Rectangle { x: 0px; y: 0px; width: 44px; height: 44px; border-radius: 10px; clip: true; background: Theme.row;
+            if MediaData.has-art : Image { width: parent.width; height: parent.height; source: MediaData.art; image-fit: cover; }
+            if !MediaData.has-art : CtlIcon { x: 12px; y: 12px; width: 20px; height: 20px; name: "music"; colorize: Theme.ink-3; }
+        }
+        Text { x: 56px; y: 4px; width: parent.width - 100px; height: 18px; text: MediaData.title; color: Theme.ink;
+            font-family: Theme.semibold; font-size: 13px; overflow: elide; vertical-alignment: center; }
+        Text { x: 56px; y: 23px; width: parent.width - 100px; height: 16px; text: MediaData.artist; color: Theme.ink-2;
+            font-size: 12px; overflow: elide; vertical-alignment: center; }
+        Text { x: parent.width - 44px; y: 4px; width: 44px; height: 18px; text: MediaData.app; color: Theme.ink-3;
+            font-size: 10px; overflow: elide; horizontal-alignment: right; vertical-alignment: center; }
+
+        // Progress row: elapsed, bar, remaining. Click the bar to seek when the app reports a length.
+        Text { x: 0px; y: 54px; width: 34px; height: 16px; text: root.clock(MediaData.position); color: Theme.ink-3;
+            font-family: Theme.num; font-size: 10px; vertical-alignment: center; }
+        bar := Rectangle { x: 38px; y: 54px; width: parent.width - 76px; height: 16px;
+            private property <float> shown: MediaData.duration > 0 ? clamp(MediaData.position / MediaData.duration, 0, 1) : 0;
+            Rectangle { y: (parent.height - self.height) / 2; height: seek.has-hover ? 6px : 4px; width: parent.width; border-radius: 3px; background: Theme.track;
+                animate height { duration: Theme.reduced ? 0ms : 150ms; }
+                Rectangle { x: 0px; width: parent.width * bar.shown; height: parent.height; border-radius: 3px; background: Theme.ink; }
+            }
+            seek := TouchArea { enabled: MediaData.duration > 0; mouse-cursor: MediaData.duration > 0 ? pointer : default;
+                clicked => { MediaData.seek(clamp(self.mouse-x / bar.width, 0, 1) * MediaData.duration); } }
+            accessible-role: AccessibleRole.slider; accessible-label: "Position";
+            accessible-value: root.clock(MediaData.position) + " of " + root.clock(MediaData.duration);
+        }
+        Text { x: parent.width - 34px; y: 54px; width: 34px; height: 16px;
+            text: MediaData.duration > 0 ? "-" + root.clock(MediaData.duration - MediaData.position) : "";
+            color: Theme.ink-3; font-family: Theme.num; font-size: 10px; horizontal-alignment: right; vertical-alignment: center; }
+
+        // Transport row: lyrics at the left end, sound output at the right end.
+        RoundButton { x: 0px; y: 80px; size: 32px; glyph: 16px; icon: "captions"; label: root.lyrics-shown ? "Hide lyrics" : "Show lyrics";
+            on: MediaData.show-lyrics; clicked => { MediaData.show-lyrics = !MediaData.show-lyrics; if MediaData.show-lyrics { MediaData.show-output = false; } } }
+        RoundButton { x: parent.width / 2 - 70px; y: 78px; icon: "prev"; label: "Previous"; clicked => { MediaData.previous(); } }
+        play := RoundButton { x: (parent.width - 40px) / 2; y: 76px; size: 40px; glyph: 22px;
+            icon: MediaData.playing ? "pause" : "play"; label: MediaData.playing ? "Pause" : "Play"; on: false; clicked => { MediaData.play-pause(); } }
+        RoundButton { x: parent.width / 2 + 34px; y: 78px; icon: "next"; label: "Next"; clicked => { MediaData.next(); } }
+        RoundButton { x: parent.width - 32px; y: 80px; size: 32px; glyph: 16px; icon: "airplay"; label: "Sound output"; on: MediaData.show-output; clicked => { MediaData.open-sound-output(); } }
+    }
+
+    // Lyrics: the current line sweeps from dim to bright and stays about a third of the way down.
+    if MediaData.show-lyrics : Rectangle {
+        x: root.side ? 0px : root.player-width + 16px; y: root.side ? root.player-height + 12px : 0px;
+        width: root.side ? root.width : root.width - root.player-width - 16px; height: root.player-height;
+        border-radius: 16px; background: Theme.row; clip: true;
+        if MediaData.lyrics-state != 1 && MediaData.lyrics-state != 2 : Text {
+            width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
+            color: Theme.ink-3; font-size: 12px;
+            text: MediaData.lyrics-state == 0 ? "Finding lyrics…" : MediaData.lyrics-state == 4 ? "Online lyrics are off in Settings"
+                : MediaData.lyrics-state == 5 ? "Instrumental" : "No lyrics available";
+        }
+        list := Flickable {
+            x: 14px; width: parent.width - 28px; height: parent.height;
+            visible: MediaData.lyrics-state == 1 || MediaData.lyrics-state == 2;
+            interactive: !root.synced;
+            content-height: lines.preferred-height + self.height;
+            animate content-y { duration: Theme.reduced ? 0ms : 300ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+            lines := VerticalLayout { y: 14px; spacing: 8px; width: parent.width;
+                for line[index] in MediaData.lines : Rectangle {
+                    private property <bool> current: index == MediaData.current-line;
+                    private property <bool> past: root.synced && index < MediaData.current-line;
+                    changed current => {
+                        if self.current { list.content-y = min(0px, -(self.y - list.height * 0.3)); }
+                    }
+                    height: base.preferred-height;
+                    base := Text { width: parent.width; text: line.text == "" ? "♪" : line.text; wrap: word-wrap;
+                        font-family: Theme.semibold; font-size: 15px;
+                        color: !root.synced ? Theme.ink-2 : parent.past ? Theme.ink-2 : Theme.ink-3;
+                        animate color { duration: Theme.reduced ? 0ms : 200ms; } }
+                    // Sweep: a bright copy clipped to the played part of the line.
+                    if index == MediaData.current-line : Rectangle { x: 0px; y: 0px; width: parent.width * MediaData.line-progress; height: parent.height; clip: true;
+                        Text { x: 0px; y: 0px; width: base.width; height: base.height; text: base.text; wrap: word-wrap;
+                            font-family: Theme.semibold; font-size: 15px; color: Theme.ink; }
+                    }
+                    TouchArea { enabled: line.at >= 0; mouse-cursor: line.at >= 0 ? pointer : default;
+                        clicked => { MediaData.seek(line.at); } }
+                }
+            }
+        }
+        accessible-role: AccessibleRole.list; accessible-label: "Lyrics";
+    }
+
+    // Sound output: pick the output device, or set each app's volume.
+    if MediaData.show-output : Rectangle {
+        x: root.side ? 0px : root.player-width + 16px; y: root.side ? root.player-height + 12px : 0px;
+        width: root.side ? root.width : root.width - root.player-width - 16px; height: root.player-height;
+        border-radius: 16px; background: Theme.row; clip: true;
+        tabs := Rectangle { x: 8px; y: 8px; width: 132px; height: 24px; border-radius: 12px; background: Theme.track;
+            Rectangle { x: MediaData.output-tab * 64px + 2px; y: 2px; width: 64px; height: 20px; border-radius: 10px; background: Theme.row-hover;
+                animate x { duration: Theme.reduced ? 0ms : 200ms; easing: cubic-bezier(0.2, 0, 0, 1); } }
+            for label[index] in ["Output", "Apps"] : Rectangle { x: index * 64px + 2px; y: 2px; width: 64px; height: 20px;
+                Text { width: parent.width; height: parent.height; text: label; font-size: 11px; font-family: Theme.semibold;
+                    horizontal-alignment: center; vertical-alignment: center; color: MediaData.output-tab == index ? Theme.ink : Theme.ink-3; }
+                TouchArea { mouse-cursor: pointer; clicked => { MediaData.output-tab = index; } }
+                accessible-role: AccessibleRole.tab; accessible-label: label; accessible-item-selected: MediaData.output-tab == index;
+                accessible-action-default => { MediaData.output-tab = index; }
+            }
+        }
+        RoundButton { x: parent.width - 32px; y: 6px; size: 28px; glyph: 14px; icon: "gear"; label: "Sound settings";
+            clicked => { MediaData.open-sound-settings(); } }
+        if (MediaData.output-tab == 0 && MediaData.devices.length == 0) || (MediaData.output-tab == 1 && MediaData.apps.length == 0) : Text {
+            y: 38px; width: parent.width; height: parent.height - 38px; horizontal-alignment: center; vertical-alignment: center;
+            color: Theme.ink-3; font-size: 12px; text: MediaData.output-tab == 0 ? "No output devices" : "No apps playing sound";
+        }
+        Flickable { x: 6px; y: 38px; width: parent.width - 12px; height: parent.height - 42px; visible: MediaData.output-tab == 0;
+            VerticalLayout { spacing: 2px;
+                for device in MediaData.devices : Rectangle { height: 26px; border-radius: 8px;
+                    background: device.default ? Theme.row-hover : pick.has-hover ? Theme.row-hover : transparent;
+                    animate background { duration: Theme.reduced ? 0ms : 150ms; }
+                    Text { x: 8px; width: parent.width - 34px; height: parent.height; text: device.name; overflow: elide;
+                        vertical-alignment: center; font-size: 12px; color: device.default ? Theme.ink : Theme.ink-2;
+                        font-family: Theme.font; font-weight: device.default ? 600 : 400; }
+                    if device.default : CtlIcon { x: parent.width - 22px; y: 6px; width: 14px; height: 14px; name: "check"; colorize: Theme.ink; }
+                    pick := TouchArea { mouse-cursor: pointer; clicked => { MediaData.set-default-device(device.id); } }
+                    accessible-role: button; accessible-label: device.name; accessible-checked: device.default;
+                    accessible-action-default => { MediaData.set-default-device(device.id); }
+                }
+            }
+        }
+        Flickable { x: 6px; y: 38px; width: parent.width - 12px; height: parent.height - 42px; visible: MediaData.output-tab == 1;
+            VerticalLayout { spacing: 2px;
+                for app in MediaData.apps : Rectangle { height: 26px;
+                    RoundButton { x: 0px; y: 1px; size: 24px; glyph: 14px; icon: app.muted ? "muted" : "vol"; label: app.muted ? "Unmute " + app.name : "Mute " + app.name;
+                        clicked => { MediaData.set-app-mute(app.name, !app.muted); } }
+                    // Fixed name column so every app's slider starts at the same x.
+                    app-name := Text { x: 28px; width: 72px; height: parent.height; text: app.name; overflow: elide; vertical-alignment: center;
+                        font-size: 12px; color: app.muted ? Theme.ink-3 : Theme.ink-2; }
+                    slider := Rectangle { x: 104px; width: parent.width - self.x - 8px; height: parent.height;
+                        // While dragging, show the pointer value instead of the last reading.
+                        private property <float> shown: drag.pressed ? clamp(drag.mouse-x / self.width, 0, 1) : app.volume / 100;
+                        Rectangle { y: (parent.height - self.height) / 2; width: parent.width; height: drag.has-hover || drag.pressed ? 6px : 4px;
+                            border-radius: 3px; background: Theme.track;
+                            animate height { duration: Theme.reduced ? 0ms : 150ms; }
+                            Rectangle { x: 0px; width: parent.width * slider.shown; height: parent.height; border-radius: 3px;
+                                background: app.muted ? Theme.ink-3 : Theme.ink; }
+                        }
+                        drag := TouchArea { mouse-cursor: pointer;
+                            moved => { if self.pressed { MediaData.set-app-volume(app.name, clamp(self.mouse-x / slider.width, 0, 1) * 100); } }
+                            pointer-event(event) => { if event.kind == PointerEventKind.down { MediaData.set-app-volume(app.name, clamp(self.mouse-x / slider.width, 0, 1) * 100); } }
+                        }
+                        accessible-role: AccessibleRole.slider; accessible-label: app.name + " volume"; accessible-value: round(app.volume) + "%";
+                        accessible-value-minimum: 0; accessible-value-maximum: 100;
+                    }
+                }
+            }
+        }
+        accessible-role: AccessibleRole.groupbox; accessible-label: "Sound output";
+    }
+}

@@ -3,7 +3,15 @@
 //! Toggles stay sample state until stage D (see docs/plans/2026-11-29-controls-native.md).
 mod actions;
 mod layout;
-mod sys;
+pub(crate) mod sys;
+pub use sys::Com;
+
+/// Opens a URI such as `ms-settings:sound` with its registered handler.
+pub fn open_uri(uri: &str) {
+    if !actions::open(uri) {
+        eprintln!("[nubi] could not open {uri}");
+    }
+}
 
 use crate::{ControlDevice, ControlTile, ControlsData, NotchWindow};
 use layout::{Layout, CATALOG};

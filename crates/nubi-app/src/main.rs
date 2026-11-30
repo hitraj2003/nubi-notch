@@ -6,6 +6,7 @@ mod alert_popup;
 mod alert_text;
 mod alerts;
 mod controls;
+mod media;
 mod icon_frames;
 mod equalizer_motion;
 mod host;

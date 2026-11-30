@@ -58,6 +58,8 @@ pub struct Settings {
     pub notch_accent: String,
     /// Fades only, no springs (also on when Windows asks for less motion).
     pub reduce_motion: bool,
+    /// Music tab: look up synced lyrics on lrclib.net (sends the song title, artist, album and length).
+    pub lyrics_online: bool,
     pub desktime_enabled: bool,
     /// Shows the DeskTime tab in the notch and runs the dashboard reads.
     pub desktime_tab: bool,
@@ -119,6 +121,7 @@ impl Default for Settings {
             notch_theme: "dark".into(),
             notch_accent: "yellow".into(),
             reduce_motion: false,
+            lyrics_online: true,
             desktime_enabled: false,
             desktime_tab: true,
             daily_target: "08:30".into(),

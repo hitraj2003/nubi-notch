@@ -572,6 +572,7 @@ pub fn run(
     ui.global::<Theme>().set_reduced(reduced);
     models(&ui, &host);
     let _controls = crate::controls::Controls::connect(&ui);
+    let _music = crate::media::Music::connect(&ui);
     let notch = Notch::connect(&ui, host.clone());
     let weak = ui.as_weak();
     ui.global::<crate::NotchData>().on_focus_input(move || {

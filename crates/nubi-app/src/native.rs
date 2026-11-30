@@ -424,12 +424,10 @@ impl NativeWindow {
             (WINDOW_WIDTH, WINDOW_HEIGHT)
         };
         let width = ((logical_width * scale).round() as i32).min((area.right - area.left).max(1));
-        let height = if self.edge >= 2 {
-            // Let downward-first expansion use the complete monitor work area.
-            (area.bottom - area.top).max(1)
-        } else {
-            ((logical_height * scale).round() as i32).min((area.bottom - area.top).max(1))
-        };
+        // Full area height on every edge: a full Controls grid plus the Add tiles popover can
+        // exceed the old 700px window. Clicks outside the shape still pass through.
+        let _ = logical_height;
+        let height = (area.bottom - area.top).max(1);
         let logical_width = f64::from(width) / scale;
         let logical_height = f64::from(height) / scale;
         let along = |span: i32, size: i32| {

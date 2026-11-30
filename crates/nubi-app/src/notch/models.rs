@@ -453,7 +453,7 @@ impl Notch {
             }
         }
         sync(&self.desk, sections);
-        data.set_desk_height((y - 8.).max(190.));
+        data.set_desk_height((y - 8.).max(0.));
         if ui.get_tab() == 3 && snapshot.error.is_some() && self.desk.row_count() > 0 {
             data.set_refresh_error(
                 format!(
@@ -559,20 +559,35 @@ impl Notch {
             .map(|session| if session.error.is_empty() { 40. } else { 72. })
             .sum::<f64>()
             .max(42.);
+        if !ui.get_menu_key().is_empty() && ui.get_confirmation() != 0 {
+            let target = ui.get_confirmation_wrap_height();
+            let (mut lo, mut hi) = (1u32, ui.get_confirmation_limit().floor().max(1.) as u32);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                ui.set_confirmation_probe(mid as f32);
+                if ui.get_confirmation_probe_height() <= target {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            ui.set_confirmation_fit(lo as f32);
+        }
         let pane = match ui.get_tab() {
             0 => ui.get_requests_content_height() as f64,
             1 => session_height,
-            2 => {
-                if side {
-                    self.providers.row_count() as f64 * 120. - 8.
+            2 => f64::from(ui.get_usage_content_height()),
+            4 => f64::from(ui.get_controls_content_height()),
+            5 => f64::from(ui.get_music_content_height()),
+            _ => {
+                if self.desk.row_count() == 0 {
+                    f64::from(ui.get_desk_empty_height())
                 } else {
-                    112.
+                    data.get_desk_height() as f64
                 }
             }
-            4 => f64::from(ui.get_controls_content_height()),
-            _ => data.get_desk_height() as f64,
         };
-        let max = if matches!(ui.get_tab(), 3 | 4) {
+        let max = if matches!(ui.get_tab(), 3..=5) {
             if side { 780. } else { 600. }
         } else if side {
             620.
@@ -588,7 +603,9 @@ impl Notch {
         let open_height = if ui.get_menu_key().is_empty() {
             open_height
         } else {
-            open_height.max(240.).min(open_limit)
+            open_height
+                .max(44. + f64::from(ui.get_session_menu_height()) + 16.)
+                .min(open_limit)
         };
         // Controls edit mode follows the grid too: adding or removing tiles grows or shrinks the notch.
 
@@ -617,7 +634,12 @@ impl Notch {
                 let (along, depth) = if side { (height, width) } else { (width, height) };
                 [along, depth, 18., 12.]
             }
-            2 => [360., 56., 18., 12.],
+            2 => [
+                f64::from(ui.get_alert_width()),
+                f64::from(ui.get_alert_height()),
+                18.,
+                12.,
+            ],
             _ => {
                 if side {
                     [open_height, f64::from(ui.get_open_width()), 32., 20.]

@@ -247,7 +247,7 @@ fn notch_update_follows_prompts_and_requires_visible_card() {
                 id: "43".into(),
                 title: "Question".into(),
                 question: true,
-                prompt: "Choose an option".into(),
+                prompt: "Choose an option with a long explanation. ".repeat(60).into(),
                 ..Default::default()
             },
         ]))

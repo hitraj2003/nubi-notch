@@ -5,7 +5,8 @@
 //! Everything runs on one worker thread with COM in the multithreaded apartment, so slow calls
 //! (WMI, DDC/CI) never stall the UI. The UI sends commands; the worker polls and sends back a
 //! full `State` whenever something changed.
-mod audio;
+pub(crate) mod audio;
+pub use audio::Com;
 mod brightness;
 mod net;
 mod power;

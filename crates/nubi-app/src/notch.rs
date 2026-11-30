@@ -84,6 +84,74 @@ impl Notch {
         data.set_providers(this.borrow().providers.clone().into());
         data.set_requests(this.borrow().requests.clone().into());
         data.set_desk_sections(this.borrow().desk.clone().into());
+        let weak = ui.as_weak();
+        data.on_request_key(move |key, control| {
+            let Some(ui) = weak.upgrade() else {
+                return false;
+            };
+            let data = ui.global::<NotchData>();
+            let requests = data.get_requests();
+            let focused = data.get_focused_request();
+            let Some(request) = requests
+                .iter()
+                .find(|row| !row.missed && row.id == focused)
+                .or_else(|| {
+                    requests
+                        .iter()
+                        .find(|row| !row.missed && row.id == data.get_keyboard_request())
+                })
+                .or_else(|| requests.iter().find(|row| !row.missed))
+            else {
+                return false;
+            };
+            if !request.question {
+                let decision = match (control, key.to_lowercase().as_str()) {
+                    (true, "y") => "allow", (true, "n") => "deny", _ => return false,
+                };
+                data.invoke_answer(request.id, decision.into());
+                return true;
+            }
+            if control || data.get_input_focused() { return false; }
+            let count = request.options.row_count() as i32;
+            let previous = if data.get_keyboard_request() == request.id || focused == request.id {
+                data.get_keyboard_option()
+            } else { -1 };
+            let direction = if key == slint::SharedString::from(slint::platform::Key::UpArrow) {
+                -1
+            } else if key == slint::SharedString::from(slint::platform::Key::DownArrow) {
+                1
+            } else {
+                0
+            };
+            if direction != 0 && count > 0 {
+                let index = if previous < 0 {
+                    if direction > 0 {
+                        0
+                    } else {
+                        count - 1
+                    }
+                } else {
+                    (previous + direction).rem_euclid(count)
+                };
+                data.set_keyboard_request(request.id.clone());
+                data.set_keyboard_option(index);
+                data.set_focused_request(request.id);
+                return true;
+            }
+            // Tab-focused buttons and option scopes handle their own activation.
+            if (key == "\n" || key == " ") && data.get_keyboard_request() != request.id {
+                return false;
+            }
+            if key == "\n" {
+                if request.can_submit { data.invoke_submit(request.id); }
+                return true;
+            }
+            if key != " " || previous < 0 || previous >= count { return false; }
+            data.set_keyboard_request(request.id.clone());
+            data.set_keyboard_option(previous);
+            data.invoke_select_option(request.id, previous);
+            true
+        });
         let owner = this.clone();
         let weak = ui.as_weak();
         data.on_answer(move |id, decision| {
@@ -127,6 +195,29 @@ impl Notch {
                 if advance {
                     this.advance(id, &ui);
                 }
+                this.update(&ui);
+            }
+        });
+        // Keyboard selection does not advance single-select questions until Enter.
+        let owner = this.clone();
+        let weak = ui.as_weak();
+        data.on_select_option(move |id, index| {
+            if let (Ok(id), Some(ui), Ok(index)) = (id.parse(), weak.upgrade(), usize::try_from(index)) {
+                let mut this = owner.borrow_mut();
+                let host = this.host.clone();
+                with(&host, |state| {
+                    let Some(pending) = state.pending.get(&id) else { return };
+                    let draft = this.drafts.entry(id).or_default();
+                    let question = draft.question(pending);
+                    let Some(label) = question["options"][index]["label"].as_str() else { return };
+                    let multi = question["multiSelect"].as_bool().unwrap_or(false);
+                    let key = question["question"].as_str().unwrap_or("").to_owned();
+                    let selected = draft.answers.entry(key).or_default();
+                    if !multi { selected.clear(); }
+                    if multi && selected.iter().any(|item| item == label) {
+                        selected.retain(|item| item != label);
+                    } else { selected.push(label.into()); }
+                });
                 this.update(&ui);
             }
         });

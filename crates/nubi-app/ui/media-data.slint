@@ -1,0 +1,44 @@
+// Music tab state, filled by src/media/mod.rs.
+// at: seconds; -1 for plain (unsynced) lyrics.
+export struct MediaLine { at: float, text: string }
+
+// Sound output panel rows, filled by src/media/output.rs.
+export struct OutputDevice { id: string, name: string, default: bool }
+// volume: 0..100.
+export struct OutputApp { name: string, volume: float, muted: bool }
+
+export global MediaData {
+    // An app reports a track (playing or paused). The Music tab shows only then.
+    in-out property <bool> active;
+    in-out property <string> title;
+    in-out property <string> artist;
+    in-out property <string> app;
+    in-out property <bool> playing;
+    in-out property <image> art;
+    in-out property <bool> has-art;
+    // Seconds.
+    in-out property <float> position;
+    in-out property <float> duration;
+    in-out property <[MediaLine]> lines: [];
+    // 0 loading, 1 synced, 2 plain, 3 none found, 4 lookup turned off in settings, 5 instrumental.
+    in-out property <int> lyrics-state: 3;
+    in-out property <int> current-line: -1;
+    // 0..1 sweep across the current line.
+    in-out property <float> line-progress;
+    in-out property <bool> show-lyrics: false;
+    callback play-pause();
+    callback next();
+    callback previous();
+    callback seek(float);
+    // Sound output panel: takes the lyrics slot. Tab 0 output devices, 1 per-app volume.
+    in-out property <bool> show-output: false;
+    in-out property <int> output-tab: 0;
+    in-out property <[OutputDevice]> devices: [];
+    in-out property <[OutputApp]> apps: [];
+    callback open-sound-output();
+    callback set-default-device(string);
+    // Opens Windows sound settings.
+    callback open-sound-settings();
+    callback set-app-volume(string, float);
+    callback set-app-mute(string, bool);
+}
