@@ -1,4 +1,4 @@
-use crate::{native, shape, spring, NotchWindow};
+use crate::{NotchWindow, native, shape, spring};
 use slint::ComponentHandle;
 use std::{cell::Cell, time::Instant};
 pub struct Motion {
@@ -11,6 +11,9 @@ pub struct Motion {
     tabs: [spring::Spring; 2],
     tabs_initialized: bool,
     side_anchor: Cell<Option<(i32, f64, f64, f64)>>,
+    /// How long the closed notch is on a side edge.
+    side_closed: Cell<f64>,
+    side_shift: Cell<(f64, f64)>,
 }
 
 impl Motion {
@@ -25,6 +28,8 @@ impl Motion {
             tabs: [spring::Spring::new(0.); 2],
             tabs_initialized: false,
             side_anchor: Cell::new(None),
+            side_closed: Cell::new(90.),
+            side_shift: Cell::new((0., 0.)),
         }
     }
     pub fn target(&mut self, view: i32, target: [f64; 4], reduced: bool) {
@@ -50,7 +55,8 @@ impl Motion {
             }
         }
         if view != self.view {
-            self.content.x = if reduced { 1. } else { 0. };
+            // Below zero is still invisible: the content starts about 40ms behind the shell.
+            self.content.x = if reduced { 1. } else { -0.25 };
             self.content.to(1., spring::CONTENT);
             if reduced {
                 self.content.jump();
@@ -99,15 +105,29 @@ impl Motion {
         true
     }
     fn side_expansion(&self, edge: i32, placement: f64, span: f64) -> f64 {
-        let expansion = if edge >= 2 && self.view == 3 {
-            let top = match self.side_anchor.get() {
-                Some((saved_edge, saved_placement, saved_span, top))
-                    if saved_edge == edge && saved_placement == placement && saved_span == span =>
-                {
-                    top
+        let along = self.springs[0].x;
+        let saved = self
+            .side_anchor
+            .get()
+            .filter(|&(e, p, s, _)| (e, p, s) == (edge, placement, span));
+        if self.view != 3 {
+            if saved.is_some() && along != self.target[0] {
+                let (open_along, shift) = self.side_shift.get();
+                let travel = open_along - self.target[0];
+                if travel.abs() > f64::EPSILON {
+                    return shift * ((along - self.target[0]) / travel).clamp(0., 1.);
                 }
+            }
+            self.side_anchor.set(None);
+            return 0.;
+        }
+        let expansion = if edge >= 2 {
+            let top = match saved {
+                Some((_, _, _, top)) => top,
                 _ => {
-                    let top = (span - self.target[0]) / 2. + placement;
+                    // It unfolds downward from where the closed notch is. From the middle of the open
+                    // size it would jump away from the pointer first, and by another amount for each tab.
+                    let top = (span - self.side_closed.get()) / 2. + placement;
                     self.side_anchor.set(Some((edge, placement, span, top)));
                     top
                 }
@@ -122,6 +142,7 @@ impl Motion {
             let visible_top = span / 2. + placement + expansion - self.springs[0].x / 2.;
             self.side_anchor
                 .set(Some((edge, placement, span, top.min(visible_top))));
+            self.side_shift.set((along, expansion));
         }
         expansion
     }
@@ -129,6 +150,7 @@ impl Motion {
         // Preserve subpixel movement. The path and native hit test share these
         // values; rounding every frame freezes the slow part of the spring.
         let values = self.springs.map(|spring| spring.x);
+        self.side_closed.set(f64::from(ui.get_compact_side_height()));
         let expansion = self.side_expansion(
             ui.get_edge(),
             f64::from(ui.get_offset()),
@@ -165,21 +187,21 @@ mod tests {
                 let span = 1040. / scale;
                 let mut motion = Motion::new();
                 motion.target(3, [188., 360., 32., 20.], true);
-                let expected = top(&motion, edge, -80., span);
+                let expected = top(&motion, edge, -150., span);
                 for height in [300., 110., 420., 188.] {
                     motion.target(3, [height, 360., 32., 20.], false);
                     let start = motion.last;
                     for frame in 1..=30 {
                         motion
                             .tick(start + std::time::Duration::from_secs_f64(frame as f64 / 120.));
-                        let actual = top(&motion, edge, -80., span);
+                        let actual = top(&motion, edge, -150., span);
                         assert!(
                             (actual - expected).abs() < 1e-8,
                             "edge {edge}, scale {scale}"
                         );
                         let scene = shape::Scene {
                             edge,
-                            offset: -80. + motion.side_expansion(edge, -80., span),
+                            offset: -150. + motion.side_expansion(edge, -150., span),
                             width: 420.,
                             height: span,
                         };
@@ -189,6 +211,28 @@ mod tests {
                             x,
                             expected + 28.
                         ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Owner's recording: the notch jumped up, away from the pointer, before it opened.
+    #[test]
+    fn a_side_notch_opens_and_closes_without_moving_its_top() {
+        for edge in [2, 3] {
+            for height in [150., 230., 420.] {
+                let mut motion = Motion::new();
+                let closed = [motion.side_closed.get(), 34., 12., 6.];
+                motion.target(1, closed, true);
+                let rest = top(&motion, edge, -80., 1040.);
+                for (view, target) in [(3, [height, 380., 32., 20.]), (1, closed)] {
+                    motion.target(view, target, false);
+                    let start = motion.last;
+                    for frame in 0..=200 {
+                        motion.tick(start + std::time::Duration::from_secs_f64(frame as f64 / 120.));
+                        let now = top(&motion, edge, -80., 1040.);
+                        assert!((now - rest).abs() < 1., "edge {edge}, height {height}, view {view}, frame {frame}: {now} instead of {rest}");
                     }
                 }
             }
@@ -211,9 +255,31 @@ mod tests {
             assert_eq!(motion.side_expansion(edge, 300., 860.), 0.);
             assert!(motion.side_anchor.get().is_none());
             motion.target(3, [188., 360., 32., 20.], true);
-            assert!((top(&motion, edge, 0., 860.) - 336.).abs() < 1e-8);
+            assert!((top(&motion, edge, 0., 860.) - 385.).abs() < 1e-8);
             assert_eq!(motion.side_expansion(0, 0., 860.), 0.);
             assert!(motion.side_anchor.get().is_none());
+        }
+    }
+
+    #[test]
+    fn side_collapse_keeps_the_last_shift_then_returns_to_saved_placement() {
+        for edge in [2, 3] {
+            let mut motion = Motion::new();
+            motion.target(3, [188., 360., 32., 20.], true);
+            motion.side_expansion(edge, 300., 860.);
+            motion.target(3, [500., 360., 32., 20.], true);
+            let open_shift = motion.side_expansion(edge, 300., 860.);
+            assert_ne!(open_shift, 0.);
+            motion.target(1, shape::CLOSED, false);
+            assert_eq!(motion.side_expansion(edge, 300., 860.), open_shift);
+            let start = motion.last;
+            motion.tick(start + std::time::Duration::from_millis(32));
+            let shift = motion.side_expansion(edge, 300., 860.);
+            assert!(shift.abs() > 0. && shift.abs() < open_shift.abs());
+            for frame in 2..=90 {
+                motion.tick(start + std::time::Duration::from_millis(frame * 32));
+            }
+            assert_eq!(motion.side_expansion(edge, 300., 860.), 0.);
         }
     }
 

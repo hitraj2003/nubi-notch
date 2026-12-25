@@ -11,3 +11,15 @@ pub fn enable_development() {
 pub fn development() -> bool {
     DEVELOPMENT.load(Ordering::SeqCst)
 }
+
+/// Keeps the pipe and the single-instance lock of a development copy apart from the installed app.
+/// `NUBI_DEV_NAME` lets a test copy run beside a development copy that is in use.
+pub fn suffix() -> String {
+    if !development() {
+        return String::new();
+    }
+    match std::env::var("NUBI_DEV_NAME") {
+        Ok(name) if cfg!(debug_assertions) && !name.is_empty() => format!("-dev-{name}"),
+        _ => "-dev".into(),
+    }
+}

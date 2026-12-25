@@ -1,13 +1,40 @@
 export struct NotchSession {
     key: string, name: string, provider: string, state: string, context: string,
     ago: string, working: bool, attention: bool, queued: bool, error: string,
+    // What the agent is doing, asking, or last said. Empty takes no space.
+    activity: string,
 }
 export struct UsageWindow { percent: float, label: string, reset: string }
+// The answer, the graph of the five-hour window and the week. Lines are drawn in a box of 302 by 92.
+export struct UsageStory {
+    say: string, sub: string, low: bool,
+    // Empty lines: this plan has no five-hour window.
+    line: string, area: string, before: string, ahead: string,
+    now-x: float, now-y: float, out-x: float, used: string, start: string, end: string,
+    // A second limit. A mark below 0: there is none.
+    week: string, week-percent: float, week-text: string, week-low: bool, week-mark: float,
+}
 export struct NotchProvider {
     provider: string, name: string, text: string, session: float, week: float,
     has-week: bool, stale: bool, activity: string, status: string,
-    message: string, windows: [UsageWindow],
+    message: string, windows: [UsageWindow], story: UsageStory,
+    // Will the limit last at this pace? Empty when Nubi cannot say.
+    forecast: string, forecast-low: bool,
 }
+// A finished step: "Ran the tests", "2 failed", "6 min ago".
+export struct StoryRow { text: string, result: string, bad: bool, ago: string }
+// The agent on show. Its steps, files and tasks are lists of their own, so a tick does not rebuild them.
+export struct NotchDetail {
+    key: string, name: string, provider: string, state: string, ago: string, attention: bool,
+    message: string, asks: string, facts: string, pause: string, error: string,
+    can-send: bool, can-diff: bool, free: bool,
+    // The request it works on, what it does now, for how long, and why it does not get on.
+    folder: string, asked: string, now: string, lasts: string, trouble: string, helpers: string,
+    // It cannot go on without the person.
+    waits: bool,
+}
+export struct NotchTask { id: string, text: string }
+export struct AwayAgent { key: string, provider: string, name: string, state: string, text: string, urgent: bool }
 export struct RequestOption { label: string, description: string, selected: bool }
 export struct NotchRequest {
     id: string, provider: string, session-key: string, name: string, title: string,
@@ -15,6 +42,8 @@ export struct NotchRequest {
     countdown: string, remaining: float, step: string, prompt: string,
     options: [RequestOption], custom: string, multi: bool, can-submit: bool, full: bool, question-index: int,
     y: length, height: length, side: bool,
+    // The rule "Always allow" would save, and where it applies. Empty hides the button.
+    always: string, always-place: string,
 }
 export struct DeskRow { label: string, value: string, note: string, tone: string }
 export struct DeskSection {
@@ -25,6 +54,8 @@ export struct NotchUpdate { id: string, version: string, phase: string, message:
 export global NotchData {
     in-out property <NotchUpdate> update;
     in-out property <bool> update-submitting;
+    // The version that waits, also after its notice has gone.
+    in-out property <string> update-version;
     callback update-install(string);
     callback update-dismiss(string);
     callback update-release(string);
@@ -58,9 +89,30 @@ export global NotchData {
     in-out property <string> alert-title;
     in-out property <string> alert-body;
     in-out property <string> alert-kind;
-    pure callback equalizer-height(float, int) -> float;
+    // Session the toast is about. Empty: a click opens the notch.
+    in-out property <string> alert-session;
+    // Request whose "Always allow" rule is open for confirmation.
+    in-out property <string> always-confirm;
     in-out property <string> keyboard-request;
     in-out property <int> keyboard-option: -1;
+    in-out property <NotchDetail> detail;
+    in-out property <[StoryRow]> detail-story: [];
+    in-out property <[string]> detail-files: [];
+    in-out property <[NotchTask]> detail-tasks: [];
+    // The person came to write: the box opens and takes the keyboard.
+    in-out property <bool> compose;
+    // Unsent words, one draft per session (kept in Rust).
+    in-out property <string> draft;
+    in-out property <[AwayAgent]> away: [];
+    in-out property <string> away-span;
+    callback open-session(string);
+    callback tell(string, string) -> string;
+    callback untell(string, string);
+    callback send-next(string);
+    callback draft-edited(string, string);
+    callback session-run(string, string);
+    callback reveal-file(string, int);
+    callback away-seen();
     callback request-key(string, bool) -> bool;
     callback answer(string, string);
     callback choose(string, int);

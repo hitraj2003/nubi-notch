@@ -1,94 +1,180 @@
+// One settings row per field: name on the left, its control on the right.
 import { Theme } from "theme.slint";
+import { Kit } from "kit.slint";
 import { ControlGlyph } from "icons.slint";
-import { PanelData, PanelField, PageMotion } from "panel-data.slint";
-import { Action } from "parity-widgets.slint";
-import { PanelInk, PanelToggle, PanelDate } from "panel-widgets.slint";
+import { PanelData, PanelField } from "panel-data.slint";
+import { Paint, PanelInk, PanelName, PanelPress, PanelButton, PanelRound, PanelGlyph, PanelToggle, PanelDate, PanelSheet, Hair } from "panel-widgets.slint";
 
-export component Caption inherits PanelInk { color: Theme.t2; font-size: 12px; wrap: word-wrap; }
-export component Heading inherits PanelInk { font-family: Theme.num; font-size: 24px; font-weight: 500; height: 32px; }
+export component Caption inherits PanelInk { color: Paint.ink-2; font-size: 13px; wrap: word-wrap; }
+export component Heading inherits PanelInk { font-family: Theme.semibold; font-size: 26px; font-weight: 600; height: 36px; }
+
+// Where text is typed: a well in the surface, not another card.
+component Well inherits Rectangle {
+    in property <bool> focused;
+    border-radius: 10px; background: Paint.well;
+    border-width: root.focused ? 2px : 1px; border-color: root.focused ? (Theme.dark || Theme.high-contrast ? Theme.acc : Theme.ink) : Paint.line-2;
+    animate border-color { duration: Theme.reduced ? 0ms : 180ms; }
+}
+// The keys as they look on the keyboard. "Change" listens for new ones.
 component Shortcut inherits HorizontalLayout {
     in property <PanelField> field;
     private property <bool> recording;
     private property <string> live;
-    spacing: 6px; alignment: end; height: 32px;
-    PanelInk { text: root.recording ? (root.live == "" ? "Press keys…" : root.live) : root.field.value == "" ? "Off" : root.field.value; font-family: Theme.mono; }
-    Action { text: root.recording ? "Cancel" : "Record"; enabled: root.field.enabled;
+    spacing: 6px; height: 32px;
+    if !root.recording : HorizontalLayout { spacing: 4px;
+        for cap in root.field.options : Rectangle { width: max(32px, letters.preferred-width + 18px); border-radius: 9px; background: Paint.well; border-width: 1px; border-color: Paint.line-2;
+            letters := PanelInk { x: 0px; y: 0px; width: 100%; height: 100%; text: cap; horizontal-alignment: center; font-size: 13px; font-weight: 500; } }
+    }
+    if root.recording : Well { focused: true; width: prompt.preferred-width + 26px;
+        prompt := PanelInk { x: 13px; y: 0px; height: 100%; text: root.live == "" ? "Press keys, like Ctrl + Alt + N" : root.live; font-size: 13px; } }
+    PanelButton { text: root.recording ? "Cancel" : "Change"; label: self.text + " keys: " + root.field.label; quiet: true; enabled: root.field.enabled;
         clicked => { root.recording = !root.recording; root.live = ""; if root.recording { keys.focus(); } } }
+    function held(control: bool, alt: bool, shift: bool, meta: bool) -> string { return (control ? "Ctrl + " : "") + (alt ? "Alt + " : "") + (shift ? "Shift + " : "") + (meta ? "Win + " : ""); }
     keys := FocusScope { width: 0px; height: 0px; enabled: root.recording;
         focus-changed-event => { if !self.has-focus { root.recording = false; } }
         key-pressed(event) => {
             if event.text == Key.Tab || event.text == Key.Backtab { return reject; }
             if event.text == Key.Escape { root.recording = false; return accept; }
-            root.live = (event.modifiers.control ? "Ctrl " : "") + (event.modifiers.alt ? "Alt " : "") + (event.modifiers.shift ? "Shift " : "") + (event.modifiers.meta ? "Win " : "");
+            root.live = root.held(event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
             if PanelData.capture(root.field.key,event.text,event.modifiers.control,event.modifiers.alt,event.modifiers.shift,event.modifiers.meta) { root.recording = false; }
             return accept;
         }
         key-released(event) => {
-            root.live = (event.modifiers.control ? "Ctrl " : "") + (event.modifiers.alt ? "Alt " : "") + (event.modifiers.shift ? "Shift " : "") + (event.modifiers.meta ? "Win " : "");
+            root.live = root.held(event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
             return accept;
         }
     }
 }
+// A wheel to spin: drag, scroll, click a neighbour, or use the arrow keys. The choice sits in the band.
 component TimeWheel inherits Rectangle {
-    in-out property <int> value;
+    in property <int> value;
     in property <int> minimum;
     in property <int> maximum;
     in property <bool> period;
     in property <string> label;
-    callback step(int);
-    width: 56px; height: 140px; clip: true;
-    for offset in [-2,-1,0,1,2] : PanelInk {
-        private property <int> item: root.value + offset;
-        x: 0px; y: (offset + 2) * 28px; width: root.width; height: 28px;
-        text: item < root.minimum || item > root.maximum ? "" : root.period ? (item == 0 ? "AM" : "PM") : (item < 10 ? "0" : "") + item;
-        horizontal-alignment: center; font-size: offset == 0 ? 16px : 13px;
-        color: offset == 0 ? Theme.t1 : Theme.t2;
+    callback chosen(int);
+    forward-focus: keys;
+    private property <length> line: 36px;
+    private property <bool> dragging;
+    private property <float> held;
+    private property <float> held-from;
+    private property <length> from-y;
+    private property <float> at: root.dragging ? root.held : root.value;
+    animate at { duration: root.dragging || Theme.reduced ? 0ms : 380ms; easing: Kit.settle; }
+    function choose(next: float) { root.chosen(clamp(round(next), root.minimum, root.maximum)); }
+    width: 68px; height: 180px; clip: true; // Two digits, five lines.
+    for index in root.maximum - root.minimum + 1 : PanelInk {
+        private property <int> item: root.minimum + index;
+        private property <float> away: abs(self.item - root.at);
+        visible: self.away < 3;
+        x: 0px; y: (root.height - root.line) / 2 + (self.item - root.at) * root.line; width: root.width; height: root.line;
+        text: root.period ? (self.item == 0 ? "AM" : "PM") : (self.item < 10 ? "0" : "") + self.item;
+        horizontal-alignment: center; font-family: Theme.num; font-size: self.away < 0.5 ? 22px : 17px; font-weight: self.away < 0.5 ? 600 : 400;
+        opacity: max(0, 1 - self.away * 0.34);
     }
-    TouchArea {
-        pointer-event(e) => { if e.kind == down { keys.focus(); } }
-        clicked => { root.step(round((self.mouse-y - 14px) / 28px) - 2); }
-        scroll-event(e) => { if e.delta-y != 0px { root.step(e.delta-y > 0px ? -1 : 1); } return accept; }
+    TouchArea { mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { keys.focus(); root.from-y = self.mouse-y; root.held-from = root.at; root.held = root.at; }
+            else if event.kind == PointerEventKind.up {
+                if root.dragging { root.choose(root.held); } else { root.choose(root.at + (self.mouse-y - root.height / 2) / root.line); }
+                root.dragging = false;
+            } else if event.kind == PointerEventKind.cancel { root.dragging = false; }
+        }
+        moved => {
+            if abs(self.mouse-y - root.from-y) > 3px { root.dragging = true; }
+            if root.dragging { root.held = clamp(root.held-from - (self.mouse-y - root.from-y) / root.line, root.minimum - 0.4, root.maximum + 0.4); }
+        }
+        scroll-event(event) => { if event.delta-y != 0px { root.choose(root.value + (event.delta-y > 0px ? -1 : 1)); } return accept; }
     }
-    keys := FocusScope { width: 0px; height: 0px; key-pressed(e) => {
-        if e.text == Key.UpArrow || e.text == Key.DownArrow { root.step(e.text == Key.UpArrow ? -1 : 1); return accept; } return reject; } }
-    border-width: keys.has-focus ? 1px : 0px; border-color: Theme.acc; border-radius: 6px;
+    keys := FocusScope { width: 0px; height: 0px; key-pressed(event) => {
+        if event.text == Key.UpArrow || event.text == Key.DownArrow { root.choose(root.value + (event.text == Key.UpArrow ? -1 : 1)); return accept; } return reject; } }
+    Rectangle { x: 4px; y: (parent.height - root.line) / 2; width: parent.width - 8px; height: root.line; border-radius: 12px; border-width: keys.has-focus ? 2px : 0px; border-color: Theme.ink; }
     accessible-role: spinbox; accessible-label: label; accessible-value: value;
-    accessible-action-increment => { root.step(1); } accessible-action-decrement => { root.step(-1); }
+    accessible-action-increment => { root.choose(root.value + 1); } accessible-action-decrement => { root.choose(root.value - 1); }
 }
-component QuietTime inherits HorizontalLayout {
-    in property <PanelField> field;
-    private property <int> hour: field.hour - 1;
-    private property <string> formatted: (hour < 10 ? "0" : "") + hour + ":" + (field.minute < 10 ? "0" : "") + field.minute;
+// One end of the quiet hours: type it, or open the wheels.
+component TimeField inherits Rectangle {
+    in property <string> key;
+    in property <string> label;
+    in property <int> hour;
+    in property <int> minute;
+    private property <string> formatted: (hour < 10 ? "0" : "") + hour + ":" + (minute < 10 ? "0" : "") + minute;
     private property <int> chosen-hour;
     private property <int> chosen-minute;
-    spacing: 8px; alignment: end; height: 32px;
-    Rectangle { width: 72px; height: 32px; border-radius: 8px; background: Theme.card-2; border-width: 1px; border-color: entry.has-focus ? Theme.acc : Theme.line;
-        entry := TextInput { width: 100%; height: 100%; single-line: true; color: Theme.t1; font-family: Theme.num; font-size: 13px;
-            horizontal-alignment: center; vertical-alignment: center; text: root.formatted; accessible-label: root.field.label + " (HH:MM)";
-            accepted => { PanelData.edit(root.field.key, "time=" + self.text); }
-            changed has-focus => { if !self.has-focus && self.text != root.formatted { PanelData.edit(root.field.key,"time=" + self.text); } }
+    width: 92px; height: 32px; // Five digits, the clock and their insets.
+    Well { x: 0px; y: 0px; width: 100%; height: 100%; focused: entry.has-focus;
+        entry := TextInput { x: 12px; y: 0px; width: 46px; height: 100%; single-line: true; color: Theme.ink; font-family: Theme.num; font-size: 14px;
+            vertical-alignment: center; text: root.formatted; accessible-label: root.label + " (HH:MM)";
+            accepted => { PanelData.edit(root.key, "time=" + self.text); self.text = root.formatted; }
+            changed has-focus => { if self.has-focus { PanelData.focus-y = self.absolute-position.y; } else if self.text != root.formatted { PanelData.edit(root.key,"time=" + self.text); self.text = root.formatted; } }
         }
     }
-    Action { text: "Pick time"; clicked => { root.chosen-hour = root.hour; root.chosen-minute = root.field.minute; picker.show(); }
-        picker := PopupWindow { x: parent.width - self.width; y: parent.height + 4px; width: PanelData.clock-24 ? 180px : 222px; height: 232px;
-            Rectangle { background: Theme.card; border-color: Theme.line-2; border-width: 1px; border-radius: 12px;
-                PanelInk { x: 12px; y: 6px; height: 24px; text: root.field.label; font-weight: 600; }
-                Rectangle { x: 8px; y: 88px; width: parent.width - 16px; height: 28px; border-radius: 6px; background: Theme.card-2; }
-                HorizontalLayout { y: 32px; height: 140px; width: parent.width; alignment: center;
-                    TimeWheel { label: "Hour"; minimum: PanelData.clock-24 ? 0 : 1; maximum: PanelData.clock-24 ? 23 : 12;
+    // The owner of the value decides it; a refused time falls back to the last good one.
+    changed formatted => { entry.text = root.formatted; }
+    pick := PanelRound { x: parent.width - 32px; y: 0px; glyph: "clock"; label: "Pick " + root.label; hint: ""; clicked => { root.chosen-hour = root.hour; root.chosen-minute = root.minute; picker.show(); }
+        picker := PopupWindow { x: parent.width - self.width; y: parent.height + 6px; width: PanelData.clock-24 ? 172px : 240px; height: 292px;
+            forward-focus: hour-wheel;
+            // Escape cancels from any part of the picker and returns to the button.
+            FocusScope { focus-on-tab-navigation: false;
+            capture-key-pressed(event) => { if event.text == Key.Escape { picker.close(); pick.take-focus(); return accept; } return reject; }
+            PanelSheet { x: 0px; y: 0px; width: 100%; height: 100%;
+                PanelName { x: 0px; y: 14px; width: 100%; height: 24px; text: root.key == "quiet_start" ? "Quiet from" : "Quiet until"; horizontal-alignment: center; }
+                Rectangle { x: 14px; y: 46px + 72px; width: parent.width - 28px; height: 36px; border-radius: 12px; background: Paint.raised; }
+                HorizontalLayout { x: 0px; y: 46px; height: 180px; width: parent.width; alignment: center;
+                    hour-wheel := TimeWheel { label: "Hour"; minimum: PanelData.clock-24 ? 0 : 1; maximum: PanelData.clock-24 ? 23 : 12;
                         value: PanelData.clock-24 ? root.chosen-hour : mod(root.chosen-hour + 11,12) + 1;
-                        step(d) => { let h = clamp(self.value + d,self.minimum,self.maximum); root.chosen-hour = PanelData.clock-24 ? h : mod(h,12) + (root.chosen-hour >= 12 ? 12 : 0); } }
-                    TimeWheel { label: "Minute"; maximum: 59; value: root.chosen-minute; step(d) => { root.chosen-minute = clamp(self.value + d,0,59); } }
+                        chosen(h) => { root.chosen-hour = PanelData.clock-24 ? h : mod(h,12) + (root.chosen-hour >= 12 ? 12 : 0); } }
+                    TimeWheel { label: "Minute"; maximum: 59; value: root.chosen-minute; chosen(m) => { root.chosen-minute = m; } }
                     if !PanelData.clock-24 : TimeWheel { label: "AM or PM"; period: true; maximum: 1; value: root.chosen-hour >= 12 ? 1 : 0;
-                        step(d) => { root.chosen-hour = mod(root.chosen-hour,12) + 12 * clamp(self.value + d,0,1); } }
+                        chosen(half) => { root.chosen-hour = mod(root.chosen-hour,12) + 12 * half; } }
                 }
-                HorizontalLayout { x: 8px; y: 184px; width: parent.width - 16px; height: 32px; alignment: end; spacing: 6px;
-                    Action { text: "Cancel"; quiet: true; clicked => { picker.close(); } }
-                    Action { text: "OK"; primary: true; clicked => { picker.close(); PanelData.edit(root.field.key, "time=" + root.chosen-hour + ":" + root.chosen-minute); } }
+                HorizontalLayout { x: 14px; y: 246px; width: parent.width - 28px; height: 32px; spacing: 6px;
+                    PanelButton { text: "Cancel"; quiet: true; reveals: false; clicked => { picker.close(); pick.take-focus(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    PanelButton { text: "Set"; primary: true; reveals: false; clicked => { picker.close(); pick.take-focus(); PanelData.edit(root.key, "time=" + root.chosen-hour + ":" + root.chosen-minute); } }
                 }
+            }
             }
         }
     }
+}
+// A picture of one screen. Click the side where the notch should sit.
+component ScreenPicture inherits Rectangle {
+    in property <string> name; // Empty with a single screen.
+    in property <int> edge; // 0 top, 1 right, 2 left, 3 bottom.
+    in property <bool> here;
+    callback chosen(int);
+    private property <int> aimed: -1;
+    private property <bool> ringed;
+    pure function wide(side: int) -> bool { return side == 0 || side == 3; }
+    height: face.height + (root.name == "" ? 0px : 24px);
+    face := Rectangle { x: 0px; y: 0px; width: root.width; height: 96px; border-radius: 12px; clip: true;
+        background: Theme.high-contrast ? Theme.contrast-bg : Theme.dark ? #47474d : #d3d3d7; border-width: root.ringed ? 2px : 1px; border-color: root.ringed ? Theme.ink : Paint.line-2;
+        // The notch slides to the side that is picked; under the pointer a faint one shows where it would go.
+        for faint in [true, false] : Rectangle {
+            private property <int> side: faint ? root.aimed : root.edge;
+            private property <length> long: 48px;
+            width: root.wide(self.side) ? self.long : 18px; height: root.wide(self.side) ? 18px : self.long; border-radius: 7px;
+            x: self.side == 1 ? parent.width - 10px : self.side == 2 ? -8px : (parent.width - self.width) / 2;
+            y: self.side == 0 ? -8px : self.side == 3 ? parent.height - 10px : (parent.height - self.height) / 2;
+            opacity: faint ? (root.aimed >= 0 && !(root.here && root.aimed == root.edge) ? (root.ringed ? 0.55 : 0.3) : 0) : root.here ? 1 : 0;
+            background: Theme.high-contrast ? Theme.contrast-fg : #000000;
+            animate x, y, width, height { duration: Theme.reduced || faint ? 0ms : 420ms; easing: Kit.settle; }
+            animate opacity { duration: Theme.reduced ? 0ms : 180ms; }
+        }
+    }
+    // Four zones fill the picture: top and bottom 30px, the sides between them.
+    for side in [0, 1, 2, 3] : PanelPress {
+        x: side == 1 ? root.width / 2 : 0px; y: side == 0 ? 0px : side == 3 ? 66px : 30px;
+        width: root.wide(side) ? root.width : root.width / 2; height: root.wide(side) ? 30px : 36px;
+        over: transparent; shrink: 1; border-width: 0px;
+        label: (root.name == "" ? "" : root.name + ": ") + (side == 0 ? "Top" : side == 1 ? "Right" : side == 2 ? "Left" : "Bottom");
+        checkable: true; checked: root.here && root.edge == side;
+        private property <bool> aiming: self.hovered || self.ringed;
+        changed aiming => { if self.aiming { root.aimed = side; root.ringed = self.ringed; } else if root.aimed == side { root.aimed = -1; root.ringed = false; } }
+        clicked => { root.chosen(side); }
+    }
+    if root.name != "" : Caption { x: 0px; y: 100px; width: 100%; height: 20px; text: root.name; horizontal-alignment: center; wrap: no-wrap; overflow: elide; color: root.here ? Theme.ink : Paint.ink-2; }
 }
 component Dropdown inherits Rectangle {
     in property <[string]> model;
@@ -97,19 +183,20 @@ component Dropdown inherits Rectangle {
     in property <string> label;
     callback selected(int, string);
     private property <bool> open;
+    private property <bool> by-key;
     private property <int> highlighted-index;
     out property <bool> has-focus: keys.has-focus || open;
-    height: 32px; border-radius: 10px; background: touch.pressed ? Theme.card-3 : Theme.card-2;
-    animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
-    border-width: keys.has-focus && !open ? 2px : 1px; border-color: keys.has-focus && !open ? Theme.acc : open || touch.has-hover ? Theme.line-2 : Theme.line;
-    animate border-color { duration: Theme.reduced ? 0ms : 150ms; }
-    opacity: enabled ? 1 : 0.5;
-    width: min(220px, selected-label.preferred-width + 42px);
-    selected-label := PanelInk { x: 12px; width: parent.width - 42px; text: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : ""; font-size: 13px; overflow: elide; }
-    ControlGlyph { x: parent.width - 26px; y: 9px; name: root.open ? "up" : "down";
-        ink: touch.pressed || root.open ? Theme.acc : touch.has-hover ? Theme.t1 : Theme.t3; }
+    height: 32px; border-radius: 16px; background: touch.pressed || root.open || touch.has-hover ? Paint.raised-over : Paint.raised;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    border-width: keys.has-focus && root.by-key && !open ? 2px : Theme.high-contrast ? 1px : 0px; border-color: Theme.ink;
+    opacity: enabled ? 1 : 0.45;
+    width: min(220px, selected-label.preferred-width + 42px); // Longer names elide.
+    selected-label := PanelInk { x: 14px; y: 0px; width: parent.width - 42px; height: 100%; text: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : ""; font-size: 14px; overflow: elide; }
+    ControlGlyph { x: parent.width - 24px; y: 10px; width: 12px; height: 12px; name: root.open ? "up" : "down";
+        ink: touch.pressed || root.open || touch.has-hover ? Theme.ink : Paint.ink-2; }
     touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.show-list(); } }
     keys := FocusScope { enabled: root.enabled; width: 0px; height: 0px;
+        focus-changed-event(reason) => { root.by-key = reason == FocusReason.tab-navigation; }
         key-pressed(event) => {
             if event.text == " " || event.text == "\n" { root.show-list(); return accept; }
             if event.text == Key.DownArrow && root.current-index < root.model.length - 1 { root.selected(root.current-index + 1, root.model[root.current-index + 1]); return accept; }
@@ -117,6 +204,7 @@ component Dropdown inherits Rectangle {
             return reject;
         }
     }
+    changed has-focus => { if root.has-focus && root.by-key { PanelData.focus-y = root.absolute-position.y; } }
     forward-focus: keys;
     function show-list() {
         if root.enabled && root.model.length > 0 && !root.open {
@@ -151,29 +239,18 @@ component Dropdown inherits Rectangle {
                 }
                 return reject;
             }
-        Rectangle { width: 100%; height: 100%; border-radius: 14px; background: Theme.card; clip: true;
-            border-width: 1px; border-color: Theme.dark ? Theme.line-2 : Theme.line;
-            drop-shadow-blur: Theme.high-contrast ? 0px : 28px; drop-shadow-offset-y: 16px; drop-shadow-color: Theme.dark ? #000000cc : #281e0a47;
-            private property <bool> shown;
-            Timer { interval: 16ms; running: true; triggered => { self.running = false; parent.shown = true; } }
-            opacity: self.shown ? 1 : 0;
-            animate opacity { duration: Theme.reduced ? 0ms : 150ms; }
-            // Old-nubi `.dd ul`: drops in from translateY(-4px) scale(.97) on the spring curve.
-            y: self.shown || Theme.reduced ? 0px : -4px;
-            transform-scale: self.shown || Theme.reduced ? 1 : 0.97;
-            transform-origin: { x: self.width, y: 0px };
-            animate y, transform-scale { duration: Theme.reduced ? 0ms : 250ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
+        PanelSheet { x: 0px; y: 0px; width: 100%; height: 100%; border-radius: 18px; clip: true;
             scroll := Flickable { width: 100%; height: 100%; content-width: self.width; content-height: items.preferred-height;
                 init => { self.content-y = clamp(root.highlighted-index * 32px - 100px, 0px, max(0px, self.content-height - self.height)); }
             items := VerticalLayout { padding: 5px;
-                for option[i] in root.model : Rectangle { height: 32px; border-radius: 8px;
+                for option[i] in root.model : Rectangle { height: 32px; border-radius: 13px;
                     // Selected option: accent-tinted row instead of a checkmark (owner, 2026-11-28).
                     background: i == root.current-index
                         ? (Theme.high-contrast ? Theme.acc : Theme.acc.transparentize(item.pressed ? 0.62 : item.has-hover || i == root.highlighted-index ? 0.70 : 0.78))
-                        : item.pressed ? Theme.card-3 : item.has-hover || i == root.highlighted-index ? Theme.card-2 : transparent;
-                    animate background { duration: Theme.reduced ? 0ms : 150ms; }
-                    PanelInk { x: 10px; width: parent.width - 20px; text: option; font-weight: i == root.current-index ? 500 : 400; font-size: 13px; overflow: elide;
-                        color: i == root.current-index && Theme.high-contrast ? Theme.acc-ink : Theme.t1; }
+                        : item.pressed || item.has-hover || i == root.highlighted-index ? Paint.raised : transparent;
+                    animate background { duration: Theme.reduced ? 0ms : 180ms; }
+                    PanelInk { x: 11px; y: 0px; width: parent.width - 22px; height: 100%; text: option; font-weight: i == root.current-index ? 600 : 400; font-size: 14px; overflow: elide;
+                        color: i == root.current-index && Theme.high-contrast ? Theme.acc-ink : Theme.ink; }
                     accessible-role: button; accessible-label: option;
                     accessible-action-default => { root.select-option(i); }
                     item := TouchArea { width: 100%; height: 100%; mouse-cursor: pointer; clicked => { root.select-option(i); } }
@@ -188,153 +265,255 @@ component Dropdown inherits Rectangle {
 }
 component StepButton inherits Rectangle {
     in property <string> text; in property <bool> enabled: true; callback clicked();
-    // Old-nubi `.stepper .btn.ghost`: 28px square, 10px radius, no fill until hover.
-    width: 28px; height: 28px; border-radius: 10px;
-    background: t.pressed ? Theme.card-3 : t.has-hover && enabled ? Theme.card-2 : transparent;
-    animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
-    transform-scale: t.pressed && root.enabled && !Theme.reduced ? 0.96 : 1;
-    animate transform-scale { duration: Theme.reduced ? 0ms : 200ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
+    width: 32px; height: 32px; border-radius: 16px; // Hit target.
+    background: root.enabled && (t.pressed || t.has-hover) ? Paint.touch : transparent;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    transform-scale: t.pressed && root.enabled && !Theme.reduced ? 0.9 : 1;
+    animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
     opacity: enabled ? 1 : 0.4;
-    ControlGlyph { name: root.text == "+" ? "plus" : "minus"; ink: t.has-hover || t.pressed ? Theme.t1 : Theme.t2; }
+    ControlGlyph { width: 12px; height: 12px; name: root.text == "+" ? "plus" : "minus"; ink: t.has-hover || t.pressed ? Theme.ink : Paint.ink-2; }
     t := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
     accessible-role: button; accessible-label: root.text == "+" ? "Increase" : "Decrease"; accessible-action-default => { root.clicked(); }
 }
 component Stepper inherits HorizontalLayout {
     in property <int> value; in property <int> minimum; in property <int> maximum; in property <string> label;
+    // What zero means, in words.
+    in property <string> never;
     callback edited(int);
+    private property <bool> worded: root.value == 0 && root.never != "" && !num.has-focus;
     function commit() { if num.text.is-float() { root.edited(clamp(num.text.to-float().round(), root.minimum, root.maximum)); } num.text = root.value; }
-    spacing: 2px; alignment: end;
+    spacing: 2px; height: 32px;
     StepButton { text: "−"; enabled: root.value > root.minimum; clicked => { root.edited(max(root.minimum, root.value - 1)); } }
-    // Old-nubi `input.num`: 44 x 32, 10px radius, filled, 1px line, 1.5px accent on focus.
-    Rectangle { width: 44px; height: 32px; border-radius: 10px; background: Theme.card-2;
-        border-width: num.has-focus ? 1.5px : 1px; border-color: num.has-focus ? Theme.acc : Theme.line;
-        animate border-color { duration: Theme.reduced ? 0ms : 150ms; }
-        num := TextInput { width: 100%; height: 100%; text: root.value; horizontal-alignment: center; vertical-alignment: center; font-family: Theme.num; font-size: 12px; color: Theme.t1; input-type: number; single-line: true;
+    // One width for every value, so the buttons stay under the pointer: "When I answer" and its insets.
+    Well { width: 122px; focused: num.has-focus;
+        num := TextInput { x: 12px; y: 0px; width: 32px; height: 100%; text: root.value; horizontal-alignment: right; vertical-alignment: center; font-family: Theme.num; font-size: 14px; color: root.worded ? transparent : Theme.ink; input-type: number; single-line: true;
             accepted => { root.commit(); }
-            changed has-focus => { if !self.has-focus { root.commit(); } }
+            changed has-focus => { if self.has-focus { PanelData.focus-y = self.absolute-position.y; } else { root.commit(); } }
             key-pressed(event) => {
                 if event.text == Key.UpArrow { root.edited(min(root.maximum, root.value + 1)); return accept; }
                 if event.text == Key.DownArrow { root.edited(max(root.minimum, root.value - 1)); return accept; }
                 return reject; } }
-        accessible-role: spinbox; accessible-label: root.label; accessible-value: root.value;
-
+        unit := Caption { visible: !root.worded; x: 50px; y: 0px; height: 100%; text: root.value == 1 ? "second" : "seconds"; wrap: no-wrap; }
+        words := PanelInk { visible: root.worded; x: 0px; y: 0px; width: 100%; height: 100%; text: root.never; horizontal-alignment: center; }
+        accessible-role: spinbox; accessible-label: root.label; accessible-value: root.worded ? root.never : root.value + " seconds";
     }
     StepButton { text: "+"; enabled: root.value < root.maximum; clicked => { root.edited(min(root.maximum, root.value + 1)); } }
 }
-export component TextField inherits Rectangle {
+export component TextField inherits Well {
     in-out property <string> text;
     in property <string> label;
+    in property <string> placeholder;
     in property <bool> multiline;
     callback edited();
-    min-height: 32px; border-radius: 10px; background: Theme.card-2;
-    border-width: input.has-focus ? 1.5px : 1px; border-color: input.has-focus ? Theme.acc : Theme.line;
-    animate border-color { duration: Theme.reduced ? 0ms : 150ms; }
-    input := TextInput { x: 12px; y: root.multiline ? 8px : 0px; width: parent.width - 24px; height: root.multiline ? parent.height - 16px : parent.height;
-        text <=> root.text; font-family: Theme.font; font-size: 13px; color: Theme.t1; selection-background-color: Theme.acc.transparentize(0.6);
+    min-height: 32px; focused: input.has-focus;
+    PanelInk { visible: root.text == ""; x: 12px; y: root.multiline ? 9px : 0px; width: parent.width - 24px; height: root.multiline ? self.preferred-height : parent.height; text: root.placeholder; color: Paint.ink-2; overflow: elide; }
+    input := TextInput { x: 12px; y: root.multiline ? 9px : 0px; width: parent.width - 24px; height: root.multiline ? parent.height - 18px : parent.height;
+        text <=> root.text; font-family: Theme.font; font-size: 14px; color: Theme.ink; selection-background-color: Theme.acc.transparentize(0.6);
         vertical-alignment: root.multiline ? top : center; wrap: root.multiline ? word-wrap : no-wrap; single-line: !root.multiline;
+        changed has-focus => { if self.has-focus { PanelData.focus-y = self.absolute-position.y; } }
         accessible-label: root.label; edited => { root.edited(); } }
     forward-focus: input;
 }
-component Check inherits Rectangle {
-    in property <string> text; in property <bool> checked; callback toggled();
-    height: 28px;
-    Rectangle { x: 0px; y: 6px; width: 16px; height: 16px; border-radius: 5px;
-        background: root.checked ? (ck.pressed ? Theme.acc.darker(0.12) : Theme.acc) : ck.pressed ? Theme.card-3 : Theme.card-2;
-        border-width: root.checked ? 0px : 1px;
-        animate background { duration: Theme.reduced ? 0ms : 150ms; }
-        if root.checked : ControlGlyph { width: 12px; height: 12px; name: "check"; ink: Theme.acc-ink; }
-        border-color: ck-keys.has-focus ? Theme.acc : ck.has-hover ? Theme.line-2 : Theme.line;
+// One of several values that can all be on.
+component Choice inherits PanelPress {
+    in property <string> text;
+    callback toggled();
+    private property <color> ink: Theme.high-contrast && root.checked ? Theme.acc-ink : root.checked ? Theme.ink : Paint.ink-2;
+    width: words.preferred-width + 42px; height: 32px; border-radius: 16px; // Hit target.
+    rest: root.checked ? Theme.high-contrast ? Theme.acc : Paint.raised : transparent; over: root.rest; down: Theme.high-contrast ? root.rest : Paint.raised;
+    border-width: root.ringed ? 2px : root.checked ? 0px : 1px; border-color: root.ringed || root.hovered ? Theme.ink : Paint.line-2;
+    label: root.text; checkable: true; accessible-role: checkbox;
+    clicked => { root.toggled(); }
+    PanelGlyph { x: 12px; y: 10px; width: 12px; height: 12px; name: root.checked ? "check" : "plus"; ink: root.ink; }
+    words := PanelInk { x: 30px; y: 0px; width: parent.width - 42px; height: 100%; text: root.text; font-size: 13px; color: root.ink; }
+}
+// A small picture of the theme: the window for the panel, the notch on a screen for the notch.
+component ThemeThumb inherits PanelPress {
+    in property <string> text;
+    in property <int> index;
+    in property <bool> notch;
+    width: 82px; height: 74px; over: transparent; border-width: 0px;
+    // Left and right halves differ only for System.
+    private property <bool> left-dark: root.index == 1;
+    private property <bool> right-dark: root.index != 0;
+    private property <color> left-piece: root.notch ? (root.left-dark ? #000000 : #fdfcfa) : root.left-dark ? #3a3a3f : #d3d3d7;
+    private property <color> right-piece: root.notch ? (root.right-dark ? #000000 : #fdfcfa) : root.right-dark ? #3a3a3f : #d3d3d7;
+    Rectangle { x: 0px; y: 0px; width: 82px; height: 54px; border-radius: 13px;
+        border-width: root.checked || root.ringed ? 2px : 0px; border-color: root.ringed ? Theme.ink : Theme.acc; }
+    Rectangle { x: 4px; y: 4px; width: 37px; height: 46px; border-top-left-radius: 9px; border-bottom-left-radius: 9px; background: root.notch ? #8a8a90 : root.left-dark ? #161618 : #f3f3f2; }
+    Rectangle { x: 41px; y: 4px; width: 37px; height: 46px; border-top-right-radius: 9px; border-bottom-right-radius: 9px; background: root.notch ? #8a8a90 : root.right-dark ? #161618 : #f3f3f2; }
+    if !root.notch : Rectangle { x: 9px; y: 9px; width: 16px; height: 36px; border-radius: 4px; background: root.left-piece; }
+    if !root.notch : Rectangle { x: 30px; y: 12px; width: 11px; height: 5px; background: root.left-piece; }
+    if !root.notch : Rectangle { x: 41px; y: 12px; width: 28px; height: 5px; background: root.right-piece; }
+    if !root.notch : Rectangle { x: 30px; y: 22px; width: 11px; height: 5px; background: root.left-piece; }
+    if !root.notch : Rectangle { x: 41px; y: 22px; width: 16px; height: 5px; background: root.right-piece; }
+    if root.notch : Rectangle { x: 23px; y: 4px; width: 18px; height: 14px; border-bottom-left-radius: 7px; background: root.left-piece; }
+    if root.notch : Rectangle { x: 41px; y: 4px; width: 18px; height: 14px; border-bottom-right-radius: 7px; background: root.right-piece; }
+    Rectangle { x: 4px; y: 4px; width: 74px; height: 46px; border-radius: 9px; border-width: 1px; border-color: Paint.line-2; }
+    PanelInk { x: 0px; y: 56px; width: 100%; height: 18px; text: root.text; horizontal-alignment: center; font-size: 13px;
+        color: root.checked ? Theme.ink : Paint.ink-2; font-weight: root.checked ? 600 : 400; }
+}
+component AccentDot inherits PanelPress {
+    in property <color> paint;
+    width: 32px; height: 32px; border-radius: 16px; over: transparent; shrink: 0.9; border-width: 0px; // Hit target.
+    Rectangle { x: 2px; y: 2px; width: 28px; height: 28px; border-radius: 14px; border-width: root.checked || root.ringed ? 2px : 0px; border-color: root.checked ? Theme.ink : Paint.ink-2; }
+    Rectangle { x: 6px; y: 6px; width: 20px; height: 20px; border-radius: 10px; background: root.paint; }
+}
+// A small notch over a picture, made of the surface it stands for. Order and values: `src/surface.rs`.
+component SurfaceThumb inherits PanelPress {
+    in property <string> text;
+    in property <int> index;
+    in property <brush> own;
+    private property <color> night: Theme.dark ? #101012 : #fbfaf8;
+    private property <brush> ground: root.index == 0 ? (Theme.dark ? @linear-gradient(180deg, #0d0c0b 0%, #2a2621 90%) : @linear-gradient(180deg, #fdfcfa 0%, #efe9dd 90%))
+        : root.index == 1 ? (Theme.dark ? @linear-gradient(180deg, #050506 0%, #212327 90%) : @linear-gradient(180deg, #ffffff 0%, #e9ebef 90%))
+        : root.index == 2 ? (Theme.dark ? #000000 : #fdfcfa)
+        : root.index == 3 ? @linear-gradient(90deg, #6b3a2b 0%, #6b3a2b 50%, #36496f 50%, #36496f 100%)
+        : root.index == 4 ? @linear-gradient(180deg, root.night 20%, root.night.with-alpha(0) 100%)
+        : root.index == 5 ? root.night.with-alpha(0.62) : root.index == 6 ? root.night.with-alpha(0.7)
+        : root.index == 7 ? @linear-gradient(90deg, root.night.mix(#4d7fa6, 0.7) 0%, root.night.mix(#e0a37c, 0.7) 100%) : root.own;
+    width: 92px; height: 78px; border-radius: 13px; over: transparent; border-width: 0px;
+    Rectangle { x: 0px; y: 0px; width: 92px; height: 56px; border-radius: 13px; border-width: root.checked || root.ringed ? 2px : 0px; border-color: root.ringed ? Theme.ink : Theme.acc; }
+    Rectangle { x: 4px; y: 4px; width: 84px; height: 48px; border-radius: 9px; clip: true;
+        background: @linear-gradient(180deg, #4d7fa6 0%, #e0a37c 58%, #4f6a63 58%, #33503f 100%);
+        // Lines behind it: sharp where the surface is clear, soft where it blurs, gone on Mica.
+        for at in [6, 17, 28] : Rectangle { x: 6px; y: at * 1px; width: 72px; height: 3px; background: #ffffff70; }
+        if root.index == 6 : Rectangle { x: 14px; y: 0px; width: 56px; height: 32px; border-bottom-left-radius: 9px; border-bottom-right-radius: 9px; background: @linear-gradient(180deg, #86a9c4 0%, #dfb79c 100%); }
+        Rectangle { x: 14px; y: 0px; width: 56px; height: root.index == 4 ? 40px : 32px; border-bottom-left-radius: root.index == 4 ? 0px : 9px; border-bottom-right-radius: self.border-bottom-left-radius; background: root.ground; }
+        Rectangle { x: 22px; y: 10px; width: 24px; height: 3px; border-radius: 1.5px; background: Theme.dark || root.index == 3 || root.index == 8 ? white : #1d1b17; }
+        Rectangle { x: 22px; y: 18px; width: 34px; height: 3px; border-radius: 1.5px; background: Theme.dark || root.index == 3 || root.index == 8 ? #ffffff90 : #1d1b1790; }
     }
-    PanelInk { x: 24px; width: parent.width - 24px; text: root.text; }
-    ck := TouchArea { mouse-cursor: pointer; clicked => { ck-keys.focus(); root.toggled(); } }
-    ck-keys := FocusScope { width: 0px; height: 0px; key-pressed(event) => { if event.text == " " { root.toggled(); return accept; } return reject; } }
-    accessible-role: checkbox; accessible-label: root.text; accessible-checkable: true; accessible-checked: root.checked; accessible-action-default => { root.toggled(); }
+    PanelInk { x: 0px; y: 59px; width: 100%; height: 18px; text: root.text; horizontal-alignment: center; font-size: 13px;
+        color: root.checked ? Theme.ink : Paint.ink-2; font-weight: root.checked ? 600 : 400; }
+}
+// From solid to see-through. The value is how solid it is, so the slider runs backwards.
+component SeeThrough inherits Rectangle {
+    in property <PanelField> field;
+    private property <int> span: max(1, root.field.maximum - root.field.minimum);
+    private property <float> at: (root.field.maximum - root.field.number) / root.span;
+    function choose(value: float) { PanelData.edit(root.field.key, clamp(round(value), root.field.minimum, root.field.maximum)); }
+    width: 200px; height: 32px; // Hit target.
+    Rectangle { x: 10px; y: 13px; width: parent.width - 20px; height: 6px; border-radius: 3px; background: Paint.raised; border-width: Theme.high-contrast ? 1px : 0px; border-color: Paint.line;
+        Rectangle { x: 0px; y: 0px; width: parent.width * root.at; height: 100%; border-radius: 3px; background: Theme.ink; } }
+    Rectangle { x: (parent.width - 20px) * root.at; y: 6px; width: 20px; height: 20px; border-radius: 10px; background: Theme.ink; border-width: 3px; border-color: Paint.card;
+        if keys.has-focus : Rectangle { x: -2px; y: -2px; width: 24px; height: 24px; border-radius: 12px; border-width: 2px; border-color: Theme.info; } }
+    TouchArea { mouse-cursor: pointer;
+        pointer-event(event) => { if event.kind == PointerEventKind.down { keys.focus(); root.choose(root.field.maximum - (self.mouse-x - 10px) / (root.width - 20px) * root.span); } }
+        moved => { if self.pressed { root.choose(root.field.maximum - (self.mouse-x - 10px) / (root.width - 20px) * root.span); } } }
+    keys := FocusScope { width: 0px; height: 0px;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow { root.choose(root.field.number - 2); return accept; }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.choose(root.field.number + 2); return accept; }
+            return reject;
+        } }
+    accessible-role: slider; accessible-label: root.field.label; accessible-value: round(root.at * 100); accessible-value-minimum: 0; accessible-value-maximum: 100; accessible-value-step: 8;
+    accessible-action-increment => { root.choose(root.field.number - 2); }
+    accessible-action-decrement => { root.choose(root.field.number + 2); }
 }
 export component FieldRow inherits Rectangle {
     in property <PanelField> field;
-    private property <float> enter: PageMotion.reveal(self.y, 160, 320);
-    height: body.preferred-height + (field.section == "" ? 0px : 40px);
-    if field.section != "" : PanelInk { x: 0px; y: 10px * (1 - root.enter); opacity: root.enter; height: 32px; text: root.field.section; color: Theme.t2; font-weight: 500; }
-    Rectangle { y: root.field.section == "" ? 0px : 40px; width: root.width; height: body.height; background: Theme.card; border-radius: 18px;
-        if !root.field.first : Rectangle { x: 0px; y: 0px; height: 18px; width: parent.width; background: Theme.card; }
-        if !root.field.last : Rectangle { y: parent.height - 18px; height: 18px; width: parent.width; background: Theme.card; }
-        if !root.field.first : Rectangle { x: 20px; y: 0px; width: parent.width - 40px; height: 1px; background: Theme.line; }
+    // On a sheet the row has no surface or side inset of its own.
+    in property <bool> bare;
+    in property <bool> top;
+    private property <length> inset: root.bare ? 0px : 20px;
+    private property <length> head: root.field.section == "" ? 0px : root.top ? 32px : 56px;
+    height: root.head + body.preferred-height;
+    if root.field.section != "" : PanelName { x: root.inset; y: root.head - 30px; width: parent.width - root.inset * 2; height: 20px; text: root.field.section; color: Paint.ink-2; font-size: 13px; }
+    if !root.bare : Rectangle { x: 0px; y: root.head; width: root.width; height: root.height - root.head; background: Paint.card;
+        border-top-left-radius: root.field.first ? 18px : 0px; border-top-right-radius: root.field.first ? 18px : 0px;
+        border-bottom-left-radius: root.field.last ? 18px : 0px; border-bottom-right-radius: root.field.last ? 18px : 0px; }
+    // High contrast has no surface colors: the group gets an outline, one slice per row.
+    if !root.bare && Theme.high-contrast : Rectangle { x: 0px; y: root.head; width: root.width; height: root.height - root.head; clip: true;
+        Rectangle { x: 0px; y: root.field.first ? 0px : -20px; width: 100%; height: root.height - root.head + (root.field.first ? 0px : 20px) + (root.field.last ? 0px : 20px); border-radius: 18px; border-width: 1px; border-color: Paint.line; }
     }
-    body := VerticalLayout { y: (root.field.section == "" ? 0px : 40px) + 6px * (1 - root.enter); width: root.width; height: self.preferred-height; padding-top: 12px; padding-bottom: 12px; padding-left: 20px; padding-right: 20px; spacing: 8px;
-        HorizontalLayout { spacing: 20px; height: max(32px, labels.preferred-height);
-            labels := VerticalLayout { spacing: 2px; horizontal-stretch: 1;
-                PanelInk { text: root.field.label; font-weight: 500; height: 18px; }
-                if root.field.description != "" : Caption { text: root.field.description; min-height: 18px; }
+    if !root.field.first && !(root.bare && root.top) : Hair { inset: root.inset; y: root.head; }
+    body := VerticalLayout { x: 0px; y: root.head; width: root.width; height: self.preferred-height; padding-top: 14px; padding-bottom: 14px; padding-left: root.inset; padding-right: root.inset; spacing: 10px;
+        HorizontalLayout { spacing: 20px;
+            VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1; min-height: root.field.kind == "text" || root.field.kind == "textarea" ? 20px : 32px;
+                PanelInk { text: root.field.label; font-weight: 500; overflow: elide; height: 20px; color: root.field.enabled ? Theme.ink : Paint.ink-3; }
+                if root.field.description != "" : Caption { text: root.field.description; }
+                if root.field.kind == "time" && root.field.value == "" : Caption { text: "Not set"; }
+                if root.field.kind == "dates" && root.field.choices.length == 0 : Caption { text: "None"; }
             }
-            if root.field.kind == "bool" : PanelToggle { changed has-focus => { if self.has-focus { PanelData.focus-y = self.absolute-position.y; } } checked: root.field.checked; label: root.field.label;
-                toggled => { PanelData.edit(root.field.key,self.checked ? "true" : "false"); } }
-            if root.field.kind == "shortcut" : PanelToggle { label: root.field.label; checked: root.field.value != "";
-                toggled => { PanelData.edit(root.field.key, self.checked ? (root.field.key == "dnd_hotkey" ? "ctrl+alt+d" : "ctrl+shift+t") : ""); } }
-            if root.field.kind == "select" || root.field.kind == "monitor" : Dropdown { changed has-focus => { if self.has-focus { PanelData.focus-y = self.absolute-position.y; } }
-                model: root.field.options; current-index: root.field.selected; enabled: root.field.enabled;
-                label: root.field.label; selected(i, value) => { PanelData.edit(root.field.key,"@" + i); }
-            }
-            if root.field.kind == "number" : HorizontalLayout { width: 142px; spacing: 6px; alignment: end;
-                Stepper { minimum: root.field.minimum; maximum: root.field.maximum; value: root.field.number;
-                    label: root.field.label; edited(value) => { PanelData.edit(root.field.key,value); } }
-                Caption { width: 12px; text: "s"; }
-            }
-            if root.field.kind == "readonly" : PanelInk { width: 168px; text: "Notch"; horizontal-alignment: right; }
-            if root.field.kind == "hour" : PanelToggle { label: root.field.label; checked: root.field.hour > 0;
-                toggled => { PanelData.edit(root.field.key, self.checked ? (root.field.key == "quiet_start" ? "time=22:00" : "time=07:00") : ""); } }
-            if root.field.kind == "time" : HorizontalLayout { horizontal-stretch: 0; spacing: 4px;
-                Dropdown { model: root.field.hours; current-index: root.field.hour; label: root.field.label + " hour";
-                    selected(i, value) => { PanelData.edit(root.field.key,"h:" + i); } }
-                if root.field.kind == "time" || root.field.hour > 0 : PanelInk { width: 8px; text: ":"; horizontal-alignment: center; }
-                if root.field.kind == "time" || root.field.hour > 0 : Dropdown { model: root.field.minutes; current-index: root.field.minute-index; label: root.field.label + " minute";
-                    selected(i, value) => { PanelData.edit(root.field.key,"m:" + value); } }
-                if root.field.key == "start_of_day" : Action { text: "Clear"; quiet: true; clicked => { PanelData.edit(root.field.key,""); } }
+            VerticalLayout { alignment: center; horizontal-stretch: 0;
+                HorizontalLayout { spacing: 8px;
+                    if root.field.kind == "shortcut" && root.field.checked : Shortcut { field: root.field; }
+                    if root.field.kind == "hour" && root.field.checked : HorizontalLayout { spacing: 10px;
+                        TimeField { key: "quiet_start"; label: "start time"; hour: root.field.hour; minute: root.field.minute; }
+                        PanelInk { text: "to"; color: Paint.ink-2; }
+                        TimeField { key: "quiet_end"; label: "end time"; hour: root.field.end-hour; minute: root.field.end-minute; }
+                    }
+                    if root.field.kind == "bool" : PanelToggle { checked: root.field.checked; label: root.field.label; enabled: root.field.enabled;
+                        toggled(on) => { PanelData.edit(root.field.key,on ? "true" : "false"); } }
+                    if root.field.kind == "shortcut" || root.field.kind == "hour" : PanelToggle { label: root.field.label; checked: root.field.checked;
+                        toggled(on) => { PanelData.edit(root.field.key, on ? "on" : "off"); } }
+                    if root.field.kind == "place" : HorizontalLayout { spacing: 14px;
+                        for screen in root.field.choices : ScreenPicture { name: root.field.choices.length > 1 ? screen.label : ""; edge: root.field.selected; here: screen.selected;
+                            width: min(168px, (root.width - 260px) / root.field.choices.length - 14px); // The label keeps its line.
+                            chosen(side) => { PanelData.edit("monitor", "@" + screen.value); PanelData.edit("edge", "@" + side); } }
+                    }
+                    if root.field.kind == "select" : Dropdown {
+                        model: root.field.options; current-index: root.field.selected; enabled: root.field.enabled;
+                        label: root.field.label; selected(i, value) => { PanelData.edit(root.field.key,"@" + i); }
+                    }
+                    if root.field.kind == "number" : Stepper { minimum: root.field.minimum; maximum: root.field.maximum; value: root.field.number; never: root.field.minimum == 0 ? "When I answer" : "";
+                        label: root.field.label; edited(value) => { PanelData.edit(root.field.key,value); } }
+                    if root.field.kind == "time" : HorizontalLayout { spacing: 4px;
+                        if root.field.key == "start_of_day" : PanelButton { text: "Clear"; quiet: true; clicked => { PanelData.edit(root.field.key,""); } }
+                        Dropdown { model: root.field.hours; current-index: root.field.hour; label: root.field.label + " hour";
+                            selected(i, value) => { PanelData.edit(root.field.key,"h:" + i); } }
+                        PanelInk { width: 8px; text: ":"; horizontal-alignment: center; }
+                        Dropdown { model: root.field.minutes; current-index: root.field.minute-index; label: root.field.label + " minute";
+                            selected(i, value) => { PanelData.edit(root.field.key,"m:" + value); } }
+                    }
+                    if root.field.kind == "theme" : HorizontalLayout { spacing: 6px;
+                        for name[index] in root.field.options : ThemeThumb { text: name; index: index; notch: root.field.key == "notch_theme";
+                            label: root.field.label + ": " + name; checkable: true; checked: root.field.selected == index;
+                            clicked => { PanelData.edit(root.field.key,"@" + index); } }
+                    }
+                    if root.field.kind == "accent" : HorizontalLayout { spacing: 2px;
+                        for name[index] in root.field.options : AccentDot { hint: name;
+                            paint: index == 0 ? #f5c842 : index == 1 ? #d97757 : index == 2 ? #5b8def : index == 3 ? #3fb37a : index == 4 ? #9b7bf3 : Theme.ink;
+                            label: root.field.label + ": " + name; checkable: true; checked: root.field.selected == index;
+                            clicked => { PanelData.edit(root.field.key,"@" + index); } }
+                    }
+                    if root.field.kind == "own" : HorizontalLayout { spacing: 2px;
+                        for name[index] in root.field.options : AccentDot { hint: name;
+                            paint: index == 0 ? #2f6f62 : index == 1 ? #35639c : index == 2 ? #8a3f52 : index == 3 ? #7a6a2c : #5d6673;
+                            label: root.field.label + ": " + name; checkable: true; checked: root.field.selected == index;
+                            clicked => { PanelData.edit(root.field.key,"@" + index); } }
+                    }
+                    if root.field.kind == "solid" : SeeThrough { field: root.field; }
+                    if root.field.kind == "dates" : PanelDate { field: root.field.key; label: root.field.label; }
+                }
             }
         }
-        if root.field.kind == "shortcut" && root.field.value != "" : Shortcut { field: root.field; }
-        if root.field.kind == "hour" && root.field.hour > 0 : QuietTime { field: root.field; }
-        if root.field.kind == "theme" : HorizontalLayout { spacing: 12px; height: 120px;
-            for label[index] in root.field.options : Rectangle {
-                border-radius: 12px; background: index == 0 ? #f4f2ee : index == 1 ? #121110 : Theme.canvas;
-                border-width: root.field.selected == index || focus.has-focus ? 2px : 1px; border-color: root.field.selected == index || focus.has-focus ? Theme.acc : Theme.line-2;
-                PanelInk { x: 14px; y: 12px; height: 18px; text: label; color: index == 0 ? #1d1b17 : index == 1 ? #f3efe7 : Theme.t1; font-weight: 500; }
-                for row in [0,1,2] : Rectangle { x: 14px; y: 44px + row * 14px; width: parent.width - 28px - row * 15px; height: 8px; border-radius: 3px; background: index == 0 ? #e3dfd6 : index == 1 ? #3a3834 : Theme.card-3; }
-                TouchArea { clicked => { focus.focus(); PanelData.edit(root.field.key,"@" + index); } }
-                focus := FocusScope { focus-gained => { PanelData.focus-y = root.absolute-position.y; } width: 0px; height: 0px; key-pressed(event) => { if event.text == " " || event.text == "\n" { PanelData.edit(root.field.key,"@" + index); return accept; } return reject; } }
-                accessible-role: button; accessible-label: root.field.label + ": " + label; accessible-checkable: true; accessible-checked: root.field.selected == index;
-                accessible-action-default => { PanelData.edit(root.field.key,"@" + index); }
-            }
+        if root.field.kind == "surface" : thumbs := Rectangle {
+            private property <length> room: root.width - root.inset * 2;
+            private property <int> columns: max(3, min(root.field.options.length, floor((self.room + 8px) / 100px)));
+            // Equal rows: nine stand as 9 or as 5 and 4.
+            private property <int> per-row: self.columns >= 9 ? 9 : min(5, self.columns);
+            height: ceil(root.field.options.length / self.per-row) * 88px - 10px;
+            for name[index] in root.field.options : SurfaceThumb { x: mod(index, thumbs.per-row) * min(120px, (thumbs.room - 92px) / (thumbs.per-row - 1)); y: floor(index / thumbs.per-row) * 88px;
+                text: name; index: index; own: @linear-gradient(180deg, #1a2c28 0%, #2f6f62 100%); label: root.field.label + ": " + name; checkable: true; checked: root.field.selected == index;
+                clicked => { PanelData.edit(root.field.key,"@" + index); } }
         }
-        if root.field.kind == "accent" : HorizontalLayout { height: 32px; spacing: 8px;
-            for label[index] in root.field.options : Rectangle {
-                width: 40px; height: 32px; border-radius: 10px; border-width: root.field.selected == index || accent-focus.has-focus ? 2px : 0px; border-color: Theme.acc;
-                Rectangle { x: 8px; y: 4px; width: 24px; height: 24px; border-radius: 12px; background: index == 0 ? #f5c842 : index == 1 ? #d97757 : index == 2 ? #5b8def : index == 3 ? #3fb37a : index == 4 ? #9b7bf3 : Theme.t1; }
-                TouchArea { clicked => { accent-focus.focus(); PanelData.edit(root.field.key,"@" + index); } }
-                accent-focus := FocusScope { focus-gained => { PanelData.focus-y = root.absolute-position.y; } width: 0px; height: 0px; key-pressed(event) => { if event.text == " " || event.text == "\n" { PanelData.edit(root.field.key,"@" + index); return accept; } return reject; } }
-                accessible-role: button; accessible-label: root.field.label + ": " + label; accessible-checkable: true; accessible-checked: root.field.selected == index;
-                accessible-action-default => { PanelData.edit(root.field.key,"@" + index); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        if root.field.kind == "multi" : VerticalLayout { spacing: 4px;
-            for choice in root.field.choices : Check { text: choice.label; checked: choice.selected;
+        if root.field.kind == "multi" : HorizontalLayout { spacing: 6px; alignment: start;
+            for choice in root.field.choices : Choice { text: choice.label; checked: choice.selected;
                 toggled => { PanelData.choice(root.field.key,choice.value); } }
         }
-        if root.field.kind == "dates" : VerticalLayout { spacing: 6px;
-            PanelDate { changed has-focus => { if self.has-focus { PanelData.focus-y = self.absolute-position.y; } } field: root.field.key; label: root.field.label; }
-            if root.field.choices.length == 0 : Caption { text: "None"; height: 18px; }
-            for choice in root.field.choices : HorizontalLayout { height: 32px;
-                PanelInk { text: choice.label; }
-                Action { text: "Remove " + choice.label; quiet: true; clicked => { PanelData.remove-date(root.field.key,choice.value); } }
+        if root.field.kind == "dates" && root.field.choices.length > 0 : dates := Rectangle {
+            // Up to 366 dates: a grid keeps the list short.
+            private property <int> columns: max(1, floor((root.width - root.inset * 2 + 6px) / 130px));
+            height: ceil(root.field.choices.length / self.columns) * 38px - 6px;
+            for choice[i] in root.field.choices : PanelPress { x: mod(i, dates.columns) * 130px; y: floor(i / dates.columns) * 38px; width: 124px; height: 32px; border-radius: 16px; // One ISO date and its cross.
+                rest: Paint.raised; label: "Remove " + choice.label; clicked => { PanelData.remove-date(root.field.key,choice.value); }
+                PanelInk { x: 14px; y: 0px; height: 100%; text: choice.label; font-family: Theme.num; font-size: 13px; }
+                PanelGlyph { x: parent.width - 24px; y: 10px; width: 12px; height: 12px; name: "close"; ink: parent.hovered ? Theme.ink : Paint.ink-2; }
             }
         }
-        if root.field.kind == "time" && root.field.value == "" : Caption { text: "Not set"; height: 18px; }
         if root.field.kind == "text" : TextField { height: 32px; text: root.field.value; label: root.field.label; edited => { PanelData.edit(root.field.key,self.text); } }
         if root.field.kind == "textarea" : TextField { multiline: true; text: root.field.value; height: 74px; label: root.field.label; edited => { PanelData.edit(root.field.key,self.text); } }
-        if root.field.error != "" : PanelInk { text: root.field.error; color: Theme.bad; wrap: word-wrap; min-height: 18px; }
+        if root.field.error != "" : PanelInk { text: root.field.error; color: Paint.bad; wrap: word-wrap; }
     }
-    // Veil instead of opacity: a translucent card-colored cover fades the row contents
-    // without forcing an offscreen layer in the software renderer.
-    if root.enter < 1 : Rectangle { y: root.field.section == "" ? 0px : 40px; width: root.width; height: body.height;
-        background: Theme.card.transparentize(root.enter); border-radius: 18px; }
 }

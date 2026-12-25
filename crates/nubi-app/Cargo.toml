@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 nubi-core = { path = "../nubi-core" }
+# The copy in vendor/, for `repaint_all`.
+i-slint-renderer-software = { version = "=1.18.1", default-features = false }
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "unstable-winit-030", "raw-window-handle-06", "accessibility"] }
 raw-window-handle = "=0.6.2"
 serde = { version = "1", features = ["derive"] }
@@ -21,19 +23,24 @@ chrono = "0.4"
 ureq = { version = "2", features = ["json"] }
 semver = "1"
 base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 dirs = "5"
 minisign-verify = "0.3"
 tray-icon = { version = "0.25", default-features = false }
 global-hotkey = "0.8"
 tauri-winrt-notification = "0.8"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_Media_Audio", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_Media_Audio", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization"] }
 windows-link = "0.2"
 windows-core = "0.62"
-windows = { version = "0.62", features = ["Foundation", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Devices_Bluetooth", "Win32_Devices_Display", "Win32_Devices_FunctionDiscovery", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_NetworkManagement_WiFi", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Power", "Win32_System_Rpc", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_Shell_PropertiesSystem"] }
+windows-numerics = "0.3"
+windows = { version = "0.62", features = ["System", "UI_Composition", "UI_Composition_Desktop", "Win32_Graphics_Dwm", "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Devices_Radios", "Networking_Connectivity", "Networking_NetworkOperators", "Win32_System_Registry", "Foundation", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Devices_Bluetooth", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_NetworkManagement_WiFi", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Ole", "Win32_UI_Shell_Common", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Rpc", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell_PropertiesSystem"] }
 
 [build-dependencies]
 slint-build = "=1.18.1"
+
+[dev-dependencies]
+# Walks the item tree in tests (`ui_test.rs`). Same copy slint already uses.
+i-slint-core = { version = "=1.18.1", default-features = false }
 
 [features]
 # Dev only: with SLINT_LIVE_PREVIEW=1 at build time, the running app reloads .slint edits on save.

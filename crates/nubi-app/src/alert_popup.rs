@@ -194,7 +194,8 @@ impl Popup {
         }
         Ok((width as u32, height as u32, scale as f32))
     }
-    pub fn update(&self, rect: [f64; 4]) {
+    /// Says whether the pointer is over the alert.
+    pub fn update(&self, rect: [f64; 4]) -> bool {
         self.area.rect.set(rect);
         let mut cursor = POINT { x: 0, y: 0 };
         // SAFETY: stack POINT and live HWND; the subclass prevents focus stealing.
@@ -210,6 +211,7 @@ impl Popup {
             if next != style {
                 SetWindowLongPtrW(self.window, GWL_EXSTYLE, next);
             }
+            inside
         }
     }
 }

@@ -1,10 +1,13 @@
 //! Live island state and ordered core decisions. UI drafts survive snapshots.
 pub(crate) mod actions;
 pub(crate) mod models;
+pub(crate) mod session;
 mod update;
 pub(crate) use update::connect_update;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod render_tests;
 use crate::{
     host::NativeHost, DeskSection, NotchData, NotchProvider, NotchRequest, NotchSession,
     NotchWindow, Theme,
@@ -30,9 +33,10 @@ pub struct Notch {
     requests: Rc<VecModel<NotchRequest>>,
     desk: Rc<VecModel<DeskSection>>,
     drafts: BTreeMap<u64, Draft>,
-    panel_holds: Rc<RefCell<BTreeSet<u64>>>,
-    notch_holds: Rc<RefCell<BTreeSet<u64>>>,
+    holds: Rc<Holds>,
     seen: BTreeSet<u64>,
+    // When each running session began this stretch of work.
+    working: BTreeMap<String, u64>,
     pub hovering: bool,
     pub clicked: bool,
     pub dragging: bool,
@@ -47,6 +51,19 @@ pub struct Notch {
     pub drag_requested: bool,
     update_id: Option<u64>,
     update_shown: Option<Instant>,
+    // The agent on show in the Sessions tab, by key. Empty: what happened while the person was away, or no agents.
+    opened: String,
+    // The names in the order they stand in.
+    order: Vec<String>,
+    // Is the folder of this agent under git?
+    repo: (String, bool),
+    story: Rc<VecModel<crate::StoryRow>>,
+    files: Rc<VecModel<slint::SharedString>>,
+    tasks: Rc<VecModel<crate::NotchTask>>,
+    // Unsent words per session.
+    words: BTreeMap<String, String>,
+    away: Rc<VecModel<crate::AwayAgent>>,
+    away_shown: u64,
 }
 
 impl Notch {
@@ -60,9 +77,9 @@ impl Notch {
             requests: Rc::default(),
             desk: Rc::default(),
             drafts: BTreeMap::new(),
-            panel_holds: Rc::default(),
-            notch_holds: Rc::default(),
+            holds: Rc::default(),
             seen: BTreeSet::new(),
+            working: BTreeMap::new(),
             hovering: false,
             clicked: false,
             dragging: false,
@@ -77,9 +94,18 @@ impl Notch {
             drag_requested: false,
             update_id: None,
             update_shown: None,
+            opened: String::new(),
+            order: Vec::new(),
+            repo: Default::default(),
+            story: Rc::default(),
+            files: Rc::default(),
+            tasks: Rc::default(),
+            words: BTreeMap::new(),
+            away: Rc::default(),
+            away_shown: 0,
         }));
+        session::connect(ui, &this);
         let data = ui.global::<NotchData>();
-        data.on_equalizer_height(crate::equalizer_motion::height);
         data.set_sessions(this.borrow().sessions.clone().into());
         data.set_providers(this.borrow().providers.clone().into());
         data.set_requests(this.borrow().requests.clone().into());
@@ -255,16 +281,16 @@ impl Notch {
                 this.update(&ui);
             }
         });
-        let panel_holds = this.borrow().panel_holds.clone();
-        let notch_holds = this.borrow().notch_holds.clone();
+        let holds = this.borrow().holds.clone();
         let host = this.borrow().host.clone();
         data.on_hold(move |id, held| {
             if let Ok(id) = id.parse::<u64>() {
-                set_hold(&host, &notch_holds, &panel_holds, id, held);
+                set_hold(&host, &holds, Surface::Notch, id, held);
             }
         });
         let host = this.borrow().host.clone();
         let weak = ui.as_weak();
+        let owner = this.clone();
         data.on_terminal(move |key| {
             let key = if key.is_empty() {
                 with(&host, |state| {
@@ -288,6 +314,13 @@ impl Notch {
                     ui.global::<NotchData>().set_request_error(error.into());
                 }
                 host.emit_state();
+            } else {
+                // A toast that did its job leaves.
+                let mut this = owner.borrow_mut();
+                if this.alert.as_ref().is_some_and(|(alert, _)| alert.session_key.as_ref() == Some(&key)) {
+                    this.alert = None;
+                    this.alert_gap = Some(Instant::now());
+                }
             }
         });
         let host = this.borrow().host.clone();
@@ -312,12 +345,12 @@ impl Notch {
         let host = this.borrow().host.clone();
         data.on_session_menu(move |key| {
             if let Some(ui) = weak.upgrade() {
-                ui.set_compact_queued(with(&host, |state| {
-                    state
-                        .sessions
-                        .get(key.as_str())
-                        .is_some_and(|session| session.compact_queued)
-                }));
+                let (queued, tokens) = with(&host, |state| {
+                    let session = state.sessions.get(key.as_str());
+                    (session.is_some_and(|session| session.compact_queued), session.and_then(|session| session.context_tokens).unwrap_or(0))
+                });
+                ui.set_compact_queued(queued);
+                ui.set_menu_size(if tokens == 0 { String::new() } else { format!("{:.0}k tokens", (tokens as f64 / 1000.).ceil()) }.into());
                 ui.set_menu_key(key);
                 ui.set_menu_error("".into());
                 ui.set_menu_index(0);
@@ -387,6 +420,17 @@ impl Notch {
         });
         let owner = this.clone();
         let weak = ui.as_weak();
+        ui.on_close_notch(move || {
+            if let Some(ui) = weak.upgrade() {
+                let mut this = owner.borrow_mut();
+                ui.global::<NotchData>().set_focused_request("".into());
+                ui.global::<NotchData>().set_input_focused(false);
+                // The pointer may still be over it; the next enter or click opens it again.
+                this.pointer(false, &ui);
+            }
+        });
+        let owner = this.clone();
+        let weak = ui.as_weak();
         ui.on_tab_selected(move |_| {
             if let Some(ui) = weak.upgrade() {
                 if nubi_core::isolation::development()
@@ -395,6 +439,7 @@ impl Notch {
                     eprintln!("[nubi dev] selected tab: {}", ui.get_tab());
                 }
                 owner.borrow_mut().release_holds();
+                owner.borrow_mut().close_session(&ui);
                 ui.global::<NotchData>().set_focused_request("".into());
                 ui.global::<NotchData>().set_input_focused(false);
                 ui.global::<NotchData>().set_detail_tip("".into());
@@ -501,22 +546,23 @@ impl Notch {
         }
     }
     pub fn release_holds(&self) {
-        release_holds(&self.host, &self.notch_holds, &self.panel_holds);
+        release_holds(&self.host, &self.holds, Surface::Notch);
     }
-    pub(crate) fn panel_hold(&mut self, id: u64, held: bool) {
-        set_hold(&self.host, &self.panel_holds, &self.notch_holds, id, held);
+    pub(crate) fn window_hold(&mut self, surface: Surface, id: u64, held: bool) {
+        set_hold(&self.host, &self.holds, surface, id, held);
     }
-    pub(crate) fn release_panel_holds(&mut self) {
-        release_holds(&self.host, &self.panel_holds, &self.notch_holds);
+    pub(crate) fn release_window_holds(&mut self, surface: Surface) {
+        release_holds(&self.host, &self.holds, surface);
+    }
+    /// Since when an agent works on what it does now.
+    pub(crate) fn working_since(&self, key: &str, now: u64) -> u64 {
+        self.working.get(key).copied().unwrap_or(now)
     }
     pub(crate) fn panel_requests(&mut self) -> Vec<NotchRequest> {
         with(&self.host, |state| {
-            self.panel_holds
-                .borrow_mut()
-                .retain(|id| state.pending.contains_key(id));
-            self.notch_holds
-                .borrow_mut()
-                .retain(|id| state.pending.contains_key(id));
+            for held in self.holds.iter() {
+                held.borrow_mut().retain(|id| state.pending.contains_key(id));
+            }
         });
         let host = self.host.clone();
         with(&host, |state| {
@@ -535,15 +581,21 @@ impl Notch {
     pub fn pointer(&mut self, inside: bool, ui: &NotchWindow) {
         self.hovering = inside;
         if inside {
-            // The original keeps requestsUp until pointerleave. Entering an
-            // automatic popup must not collapse it before a click lands.
-            if with(&self.host, |state| {
-                state
-                    .pending
-                    .values()
-                    .any(|pending| state.settings.wants(&pending.provider))
-            }) {
-                ui.set_tab(0);
+            // An agent that asks comes into view, unless the one on show asks too. The news from the time away go first.
+            if !models::busy(ui) {
+                let asking = with(&self.host, |state| {
+                    let mut asking: Vec<_> = state.pending.values().filter(|pending| state.settings.wants(&pending.provider)).map(|pending| (pending.created_ms, pending.id, pending.session_key.clone())).collect();
+                    asking.sort();
+                    asking
+                });
+                if let Some((_, _, first)) = asking.first() {
+                    let news = self.away.row_count() > 0 && self.opened.is_empty();
+                    if !news && !asking.iter().any(|(_, _, key)| *key == self.opened) {
+                        self.opened = first.clone();
+                    }
+                    ui.set_tab(1);
+                    self.update(ui);
+                }
             }
         } else {
             self.clicked = false;
@@ -595,28 +647,30 @@ impl Notch {
     }
 }
 
+/// Where a request is shown.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Surface {
+    Notch,
+    Panel,
+    Watch,
+}
+/// The requests each surface holds, in the order of `Surface`.
+type Holds = [RefCell<BTreeSet<u64>>; 3];
 // Holds belong to each surface. Only a change to the combined hold dirties state.
-fn set_hold(
-    host: &NativeHost,
-    own: &RefCell<BTreeSet<u64>>,
-    other: &RefCell<BTreeSet<u64>>,
-    id: u64,
-    held: bool,
-) {
+fn set_hold(host: &NativeHost, holds: &Holds, surface: Surface, id: u64, held: bool) {
     let changed = with(host, |state| {
-        own.borrow_mut().retain(|id| state.pending.contains_key(id));
-        other
-            .borrow_mut()
-            .retain(|id| state.pending.contains_key(id));
+        for held in holds {
+            held.borrow_mut().retain(|id| state.pending.contains_key(id));
+        }
         let Some(pending) = state.pending.get_mut(&id) else {
             return false;
         };
         if held {
-            own.borrow_mut().insert(id);
+            holds[surface as usize].borrow_mut().insert(id);
         } else {
-            own.borrow_mut().remove(&id);
+            holds[surface as usize].borrow_mut().remove(&id);
         }
-        let combined = held || other.borrow().contains(&id);
+        let combined = holds.iter().any(|held| held.borrow().contains(&id));
         let changed = pending.held != combined;
         pending.held = combined;
         changed
@@ -625,26 +679,10 @@ fn set_hold(
         host.emit_state();
     }
 }
-fn release_holds(host: &NativeHost, own: &RefCell<BTreeSet<u64>>, other: &RefCell<BTreeSet<u64>>) {
-    let held = std::mem::take(&mut *own.borrow_mut());
-    if held.is_empty() {
-        return;
+fn release_holds(host: &NativeHost, holds: &Holds, surface: Surface) {
+    let held = holds[surface as usize].borrow().clone();
+    for id in held {
+        set_hold(host, holds, surface, id, false);
     }
-    let changed = with(host, |state| {
-        other
-            .borrow_mut()
-            .retain(|id| state.pending.contains_key(id));
-        let mut changed = false;
-        for id in held {
-            if let Some(pending) = state.pending.get_mut(&id) {
-                let combined = other.borrow().contains(&id);
-                changed |= pending.held != combined;
-                pending.held = combined;
-            }
-        }
-        changed
-    });
-    if changed {
-        host.emit_state();
-    }
+    holds[surface as usize].borrow_mut().clear();
 }

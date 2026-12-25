@@ -1,21 +1,57 @@
+import { OutputDevice } from "media-data.slint";
+
 // Controls tab state. One row per catalog tile, kept in catalog order so a tile keeps
 // its element (and its position animation) while the layout changes.
 export struct ControlTile {
     id: string, name: string, icon: string, section: string,
     shown: bool, toggle: bool, on: bool, sub: string,
     col: int, row: int, w: int, h: int,
+    // Cell in the 4-column view a side edge shows.
+    fold-col: int, fold-row: int, fold-w: int,
+    // Place in the Add tiles list.
+    slot: int,
+    // What a tap does, or why it cannot; empty when the name says it.
+    hint: string,
+    // The last tap failed; "sub" says why.
+    problem: bool,
+    // False when Nubi cannot switch this tile on this PC; the tile dims and a tap does nothing.
+    available: bool,
     // Slider tiles (bri, vol): 0..100.
     value: float,
 }
-export struct ControlDevice { icon: string, name: string, percent: int, charging: bool }
+// detail: "Charging", "3 h left".
+export struct ControlDevice { icon: string, name: string, detail: string, percent: int, charging: bool }
 
 export global ControlsData {
     in-out property <[ControlTile]> tiles: [];
     in-out property <[ControlDevice]> devices: [];
     in-out property <int> rows: 4;
+    // Columns in use and the first of them, so the notch wraps the grid. Editing shows all eight.
+    in-out property <int> cols: 8;
+    in-out property <int> first-col;
+    // The same two facts for the 4-column view on a side edge.
+    in-out property <int> fold-rows: 4;
     in-out property <bool> editing;
     in-out property <bool> gallery;
+    // A change in this edit can be undone.
+    in-out property <bool> undoable;
     in-out property <string> output-name;
+    in-out property <string> output-icon: "airplay";
+    // Master volume, 0..100, for the Music tab. Unknown without an output device.
+    in-out property <float> volume;
+    in-out property <bool> volume-known;
+    // The list that is open under its tile: "wifi", "bt" or "output". Sound outputs come from MediaData.
+    in-out property <string> list;
+    in-out property <string> list-tile;
+    // The row it stands in front of, in each view.
+    in-out property <int> list-row;
+    in-out property <int> fold-list-row;
+    in-out property <[OutputDevice]> choices: [];
+    in-out property <string> list-note;
+    // Kind, then the tile it opens under. An empty kind closes it.
+    callback open-list(string, string);
+    callback choose(string);
+    callback list-settings();
     in-out property <bool> muted;
     callback toggle(string);
     callback set-value(string, float);
@@ -28,6 +64,7 @@ export global ControlsData {
     callback remove(string);
     callback add(string);
     callback reset();
+    callback undo();
     callback toggle-mute();
     callback done-editing();
 }

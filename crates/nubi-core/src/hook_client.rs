@@ -30,6 +30,7 @@ pub fn run(provider: &str) -> i32 {
     let question = is_question(provider, &msg.event, msg.tool_name.as_deref());
     let tool_input = raw.get("tool_input").cloned().unwrap_or_default();
     let wants = msg.wants_reply;
+    let always = msg.always.clone();
     let wait = if wants { msg.deadline_secs } else { 3 };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -39,6 +40,8 @@ pub fn run(provider: &str) -> i32 {
         if wants {
             let out = if question {
                 question_json(&tool_input, &reply)
+            } else if reply.decision == "always" {
+                always_json(&always)
             } else {
                 decision_json(&reply)
             };

@@ -26,7 +26,7 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
         let data=panel.global::<PanelData>();
         if action == "reveal-focus" {
             let reporting=data.get_report_open();
-            let top=if reporting {44.}else{72.};
+            let top=if reporting {44.}else{80.};
             let bottom=panel.window().size().to_logical(panel.window().scale_factor()).height - if reporting {108.}else if panel.get_dirty(){156.}else{96.};
             let y=data.get_focus_y();
             let change=if y<top {top-y}else if y+48.>bottom {bottom-y-48.}else{0.};
@@ -41,7 +41,7 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
             },
             "dnd"=>{services.host.toggle_dnd();Ok(())},
             "refresh"=>{owner.borrow_mut().start_refresh(&services.host);Ok(())},
-            "test"=>{services.host.alert(nubi_core::state::Alert{ts:nubi_core::state::now_ms(),provider:"claude".into(),kind:"done".into(),title:"Task complete".into(),body:"test notification".into(),session_key:None,queued:false});Ok(())},
+            "test"=>{services.host.alert(nubi_core::state::Alert{ts:nubi_core::state::now_ms(),provider:"claude".into(),kind:"done".into(),title:"Task complete".into(),body:"This is how an alert looks".into(),session_key:None,queued:false});Ok(())},
             "hooks"=>{
                 let enabled=with(&services.host,|s|!*s.hooks.get(key.as_str()).unwrap_or(&false));
                 nubi_core::hooks_config::set_enabled(&key,enabled).map(|()|{with(&services.host,|s|{s.hooks.insert(key.to_string(),enabled);});services.host.emit_state();})
@@ -87,7 +87,7 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
             "extension-download"=>open("https://github.com/hitraj2003/nubi/releases/latest/download/nubi-desktime-extension.zip"),
             "extension-folder"=>{
                 let folder=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("desktime-extension"))).filter(|p|p.is_dir()).or_else(||{let p=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension");p.is_dir().then_some(p)});
-                folder.ok_or("Extension folder not found. Download and unzip the extension.".into()).and_then(|path|open(&path.to_string_lossy()))
+                folder.ok_or("The extension folder is missing. Download the extension and unzip it.".into()).and_then(|path|open(&path.to_string_lossy()))
             },
             _=>Err("Unknown panel action".into()),
         };
@@ -125,13 +125,13 @@ pub fn release_rows(value: &Value) -> Vec<PanelRelease> {
                     ""
                 },
                 if r["prerelease"] == true {
-                    " · pre-release"
+                    " · early version"
                 } else {
                     ""
                 }
             )
             .into(),
-            date: text(&r["date"]).into(),
+            date: chrono::NaiveDate::parse_from_str(&text(&r["date"]), "%Y-%m-%d").map_or_else(|_| text(&r["date"]), |date| date.format("%-d %B %Y").to_string()).into(),
             notes: text(&r["notes"]).into(),
             download: text(&r["download"]).into(),
             current: r["current"] == true,
@@ -141,8 +141,8 @@ pub fn release_rows(value: &Value) -> Vec<PanelRelease> {
 pub fn report_rows(values: &Map<String, Value>) -> Vec<PanelField> {
     [
         ("what-happened", "What happened", "textarea", &[][..]),
-        ("expected", "What you expected", "textarea", &[][..]),
-        ("steps", "Steps to reproduce", "textarea", &[][..]),
+        ("expected", "What should have happened", "textarea", &[][..]),
+        ("steps", "How to make it happen again", "textarea", &[][..]),
         (
             "area",
             "Part of Nubi",
@@ -162,7 +162,7 @@ pub fn report_rows(values: &Map<String, Value>) -> Vec<PanelField> {
         ),
         (
             "provider",
-            "Which agent",
+            "With",
             "select",
             &["Claude Code", "Codex", "Both", "Not related to an agent"][..],
         ),
@@ -172,7 +172,7 @@ pub fn report_rows(values: &Map<String, Value>) -> Vec<PanelField> {
             "select",
             &["Every time", "Sometimes", "Once"][..],
         ),
-        ("setup", "Setup (filled in by Nubi)", "textarea", &[][..]),
+        ("setup", "Your setup (filled in by Nubi)", "textarea", &[][..]),
     ]
     .into_iter()
     .map(|(key, label, kind, options)| {

@@ -238,3 +238,17 @@ async fn blocked_notification_pipe_keeps_three_second_deadline() {
     assert!(start.elapsed() < Duration::from_secs(5));
     drop(pipe);
 }
+
+#[tokio::test]
+async fn always_allow_hands_the_suggested_rule_back() {
+    let rule = json!({"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":"Bash","ruleContent":"npm test"}]});
+    let reply = Reply { decision: "always".into(), message: None, answers: None };
+    let input = |suggestions: serde_json::Value| json!({"hook_event_name":"PermissionRequest","session_id":"session","tool_name":"Bash",
+        "tool_input":{"command":"npm test"},"permission_suggestions": suggestions});
+    let (_, stdout) = exchange(&input(json!([rule])), "claude", Some(&reply)).await;
+    let out: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["decision"], json!({"behavior":"allow","updatedPermissions":[rule]}));
+    // Nothing to save: say nothing, so the terminal asks.
+    let (_, stdout) = exchange(&input(json!([])), "claude", Some(&reply)).await;
+    assert!(stdout.is_empty());
+}

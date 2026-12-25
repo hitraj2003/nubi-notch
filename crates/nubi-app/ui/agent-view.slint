@@ -1,0 +1,279 @@
+// Sessions: one agent large, with its story in words, and the others as a line of names.
+// Rules: docs/design-language.md. Plan: docs/plans/2026-12-24-sessions-usage-controls.md.
+import { Theme } from "theme.slint";
+import { ProviderMark } from "parity-widgets.slint";
+import { Kit, Glyph, Press, Round, Divider, Quiet, Sign, Fade, Shine, Effect } from "kit.slint";
+import { NotchData, NotchTask, AwayAgent, StoryRow } from "notch-data.slint";
+import { NotchButton, Agents, RequestCard, Empty } from "notch-cards.slint";
+
+component Name inherits Text { color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: Theme.body-size; vertical-alignment: center; overflow: elide; }
+
+// Writes to an agent: at once when it is free, else as a task for later.
+// Always there, so that a state change does not take the words of someone typing.
+export component Composer inherits Rectangle {
+    in property <string> key;
+    in property <bool> shown: true;
+    in property <string> hint;
+    out property <bool> focused: reply.has-focus;
+    callback left(); // The keyboard went elsewhere and nothing is written.
+    public function take-focus() { reply.focus(); }
+    changed key => { root.load(); }
+    function load() {
+        if root.key == "" { return; }
+        reply.text = NotchData.draft; reply.set-selection-offsets(1000000, 1000000);
+    }
+    function send() {
+        if reply.text == "" { return; }
+        NotchData.request-error = NotchData.tell(root.key, reply.text);
+        if NotchData.request-error == "" { reply.text = ""; NotchData.draft-edited(root.key, ""); }
+    }
+    visible: root.shown; height: !root.shown ? 0px : max(40px, min(measure.preferred-height, reply-line.preferred-height * 5) + 22px); border-radius: 20px;
+    background: reply.has-focus ? Theme.ctl-tile : Theme.row; animate background { duration: Theme.reduced ? 0ms : 180ms; }
+    border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
+    reply-line := Text { visible: false; text: "M"; font-size: Theme.body-size; }
+    measure := Text { visible: false; width: root.width - 64px; text: reply.text + "\u{200b}"; wrap: char-wrap; font-size: Theme.body-size; }
+    FocusScope { width: parent.width; height: parent.height; focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == "\n" && !event.modifiers.shift && reply.preedit-text == "" { root.send(); return accept; }
+            return reject;
+        }
+        Text { x: 16px; y: 11px; width: parent.width - 64px; overflow: elide; visible: reply.text == "" && reply.preedit-text == ""; color: Theme.ink-3; font-size: Theme.body-size;
+            text: root.hint; }
+        scroll := Flickable { x: 16px; y: 11px; width: parent.width - 64px; height: parent.height - 22px;
+            content-width: self.width; content-height: max(self.height, measure.preferred-height);
+            reply := TextInput { width: scroll.width; height: max(scroll.height, measure.preferred-height); enabled: root.shown;
+                single-line: false; wrap: char-wrap; color: Theme.ink; font-size: Theme.body-size; vertical-alignment: top;
+                accessible-label: "Message to " + NotchData.detail.name;
+                cursor-position-changed(at) => {
+                    if at.y < -scroll.content-y { scroll.content-y = -at.y; }
+                    else if at.y + reply-line.preferred-height > -scroll.content-y + scroll.height { scroll.content-y = min(0px, scroll.height - at.y - reply-line.preferred-height); }
+                }
+                edited => { NotchData.draft-edited(root.key, self.text); }
+                changed has-focus => { NotchData.input-focused = self.has-focus; if self.has-focus { NotchData.focus-y = self.absolute-position.y; NotchData.focus-input(); } else if self.text == "" { root.left(); } }
+            }
+        }
+    }
+    Round { x: parent.width - 36px; y: parent.height - 36px; glyph: "send"; strong: true; enabled: reply.text != ""; label: NotchData.detail.free ? "Send" : "Add task"; clicked => { root.send(); reply.focus(); } }
+}
+
+// What comes next, in order.
+export component NextTasks inherits VerticalLayout {
+    in property <string> key;
+    // A pressed button that goes would take the keyboard with it: the text box takes over.
+    callback used();
+    spacing: 2px;
+    Rectangle { height: NotchData.detail.pause != "" ? 32px : 18px;
+        Quiet { x: 0px; y: 0px; width: parent.width - (NotchData.detail.pause != "" ? 96px : 0px); height: 100%; overflow: elide; text: NotchData.detail.pause != "" ? NotchData.detail.pause : NotchData.detail-tasks.length == 1 ? "Comes next" : "Come next, one after the other"; color: NotchData.detail.pause != "" ? Theme.warn : Theme.ink-2; vertical-alignment: center; accessible-live-region: polite; }
+        if NotchData.detail.pause != "" : NotchButton { x: parent.width - self.width; y: 0px; text: "Send next"; clicked => { NotchData.send-next(root.key); root.used(); } }
+    }
+    for task[index] in NotchData.detail-tasks : Rectangle { height: 32px;
+        Text { x: 0px; y: 0px; width: 16px; height: 100%; text: index + 1; color: Theme.ink-3; font-family: Theme.num; font-size: 12px; vertical-alignment: center; }
+        Text { x: 20px; y: 0px; width: parent.width - 60px; height: 100%; text: task.text; color: Theme.ink; font-size: Theme.body-size; vertical-alignment: center; overflow: elide; }
+        Round { x: parent.width - self.width; glyph: "close"; label: "Remove task " + (index + 1); ink: Theme.ink-2; clicked => { NotchData.untell(root.key, task.id); root.used(); } }
+    }
+}
+
+// The agents, each with its sign. The one on show is raised.
+component Names inherits Rectangle {
+    in property <bool> live; // On show.
+    private property <int> current;
+    private property <length> from; // The current name's edges in the line.
+    private property <length> to;
+    private property <length> target;
+    private property <length> rolled;
+    private property <length> offset-goal: line.preferred-width <= root.width ? 0px : max(root.width - line.preferred-width, min(0px, root.target));
+    private property <length> offset: root.offset-goal;
+    animate offset { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
+    // Moves only as far as the name needs to be clear of the 48px fades, so a name in sight stays under the pointer.
+    function reveal() { root.target = max(48px - root.from, min(root.width - 48px - root.to, root.offset-goal)); }
+    changed width => { root.reveal(); }
+    function step(by: int) { NotchData.open-session(NotchData.sessions[max(0, min(NotchData.sessions.length - 1, root.current + by))].key); }
+    height: 34px; min-width: 0px; preferred-width: 0px; clip: true; // Hit target.
+    TouchArea {
+        scroll-event(event) => {
+            // One agent per notch of a wheel; a trackpad adds up its small moves.
+            root.rolled += event.delta-y + event.delta-x;
+            if abs(root.rolled) >= 30px { root.step(root.rolled < 0px ? 1 : -1); root.rolled = 0px; }
+            return accept;
+        }
+        // Names out of sight cannot be reached with Tab, so the arrow keys go on from any name.
+        FocusScope { focus-on-tab-navigation: false; focus-on-click: false;
+            key-pressed(event) => { if event.text == Key.RightArrow { root.step(1); return accept; } if event.text == Key.LeftArrow { root.step(-1); return accept; } return reject; }
+            line := HorizontalLayout { x: root.offset; y: 0px; width: self.preferred-width; height: 100%; spacing: 4px;
+                for agent[index] in NotchData.sessions : name := Press {
+                    private property <bool> on: agent.key == NotchData.detail.key;
+                    private property <length> mid: self.x + self.width / 2;
+                    function report() { if self.on { root.from = self.x; root.to = self.x + self.width; root.current = index; root.reveal(); } }
+                    changed on => { self.report(); } changed mid => { self.report(); } init => { self.report(); }
+                    preferred-width: words.width + 44px; horizontal-stretch: 0; border-radius: 17px; shrink: 0.96;
+                    rest: self.on ? Theme.ctl-tile : transparent; over: self.on ? Theme.ctl-tile : Theme.row-hover;
+                    label: agent.name + ", " + agent.state + (agent.ago == "" ? "" : " " + agent.ago); checkable: true; checked: self.on;
+                    clicked => { if Agents.settled() { NotchData.open-session(agent.key); } }
+                    menu => { NotchData.session-menu(agent.key); }
+                    private property <bool> blinking: root.live && agent.state == "Needs you" && !Theme.reduced;
+                    private property <bool> dim;
+                    Timer { interval: 500ms; running: name.blinking; triggered => { name.dim = !name.dim; } }
+                    Effect { x: 0px; y: 0px; width: 100%; height: 100%; border-radius: 17px; inset: 17px; state: agent.state; key: agent.key; live: root.live; lit: !name.blinking || !name.dim; }
+                    if name.on : Shine { corner: 17px; }
+                    if name.on && Theme.high-contrast : Rectangle { border-radius: 17px; border-width: Theme.pixel; border-color: Theme.ink; }
+                    Sign { x: 12px; y: 10px; state: agent.state; lit: !name.blinking || !name.dim; }
+                    // Stated maximum: a long name must not push the others out of sight.
+                    words := Text { x: 32px; y: 0px; width: min(180px, self.preferred-width + 1px); height: 100%; text: agent.name; vertical-alignment: center; overflow: elide; font-weight: 500; font-size: Theme.body-size;
+                        color: name.on || name.hot ? Theme.ink : Theme.ink-2; }
+                }
+            }
+        }
+    }
+    // Names fade out where more follow.
+    if root.offset < -1px : Fade { x: 0px; y: 0px; width: 48px; height: 100%; }
+    if root.offset + line.preferred-width > root.width + 1px : Fade { x: parent.width - 48px; y: 0px; width: 48px; height: 100%; right: true; }
+}
+
+// "Ran the tests, 2 failed" and when.
+export component StoryLine inherits Rectangle {
+    in property <StoryRow> step;
+    in property <length> size: 14px;
+    private property <length> room: root.width - 26px - when.width - 12px;
+    private property <length> result-width: result.text == "" ? 0px : result.preferred-width + 1px;
+    height: words.preferred-height + (root.size > 13px ? 8px : 4px);
+    accessible-role: text; accessible-label: root.step.text + (root.step.result == "" ? "" : ", " + root.step.result) + ", " + root.step.ago;
+    Glyph { x: 1px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; name: root.step.bad ? "close" : "check"; stroke-width: 1.8px; ink: root.step.bad ? Theme.notch-bad : Theme.ink-2; }
+    words := Text { x: 26px; y: 0px; height: 100%; width: min(self.preferred-width + 1px, max(0px, root.room - root.result-width)); text: root.step.text + (root.step.result == "" ? "" : ","); vertical-alignment: center; overflow: elide; color: Theme.ink; font-size: root.size; }
+    result := Text { x: words.x + words.width + 4px; y: 0px; height: 100%; width: root.result-width; text: root.step.result; vertical-alignment: center; font-family: Theme.semibold; font-weight: 600; font-size: root.size; color: root.step.bad ? Theme.notch-bad : Theme.ok; }
+    when := Text { x: parent.width - self.width; y: 0px; height: 100%; width: self.preferred-width + 1px; text: root.step.ago; vertical-alignment: center; color: Theme.ink-2; font-size: 12px; }
+}
+
+component SessionView inherits Rectangle {
+    in property <bool> side;
+    private property <bool> all; // The whole message.
+    private property <bool> listed; // The names of the changed files.
+    private property <bool> writing; // A task for an agent at work.
+    private property <string> key: NotchData.detail.key;
+    changed key => { root.all = false; root.listed = false; root.writing = NotchData.draft != ""; }
+    private property <bool> asking: NotchData.requests.length > 0;
+    private property <bool> stuck: NotchData.detail.state == "May be stuck";
+    private property <bool> at-work: NotchData.detail.waits || NotchData.detail.state == "Working" || root.stuck;
+    private property <bool> box-on: NotchData.detail.can-send && (box.focused || (!root.asking && !NotchData.detail.waits && (!root.at-work || root.writing))); // Never away from someone typing.
+    private property <bool> compose: NotchData.compose;
+    changed compose => {
+        if root.compose { NotchData.compose = false; if NotchData.detail.can-send && !root.asking && !NotchData.detail.waits { root.writing = true; box.take-focus(); } }
+    }
+    private property <string> restore: NotchData.restore-session;
+    changed restore => { if root.restore != "" { NotchData.restore-session = ""; more.take-focus(); } }
+    height: body.preferred-height;
+    body := VerticalLayout { x: 0px; y: 0px; width: root.width; height: self.preferred-height; spacing: 12px;
+        // Who, where, and how it is.
+        head := Rectangle { height: 28px;
+            ProviderMark { x: 0px; y: 6px; provider: NotchData.detail.provider; }
+            title := Name { x: 26px; y: 0px; height: 100%; width: min(self.preferred-width + 1px, max(0px, sign.x - 38px)); text: NotchData.detail.name; font-size: 14px; }
+            Quiet { x: title.x + title.width + 8px; y: 0px; height: 100%; width: max(0px, sign.x - self.x - 12px); visible: self.width > 28px; text: NotchData.detail.folder; font-size: 13px; vertical-alignment: center; overflow: elide; }
+            sign := Sign { x: state.x - 20px; y: 7px; state: root.asking && !NotchData.requests[0].missed ? "Needs you" : NotchData.detail.state; }
+            state := Text { x: when.x - self.width - (when.text == "" ? 0px : 6px); y: 0px; height: 100%; width: self.preferred-width + 1px; text: sign.state; vertical-alignment: center; font-family: Theme.semibold; font-weight: 600; font-size: 13px;
+                color: root.stuck && !root.asking ? Theme.notch-bad : NotchData.detail.attention || sign.state == "Needs you" ? Theme.warn : Theme.ink; }
+            // The time left to answer here; then it moves to the terminal. It stops while the request is hovered or focused.
+            when := Quiet { x: more.x - self.width - 4px; y: 0px; height: 100%; width: self.text == "" ? 0px : self.preferred-width + 1px; vertical-alignment: center; font-size: 13px;
+                text: !root.asking || NotchData.requests[0].missed ? NotchData.detail.ago : NotchData.requests[0].held ? "Paused" : NotchData.requests[0].countdown == "" ? "" : NotchData.requests[0].countdown + " left"; }
+            // Reaches out, so that its dots line up with the edge of the words below.
+            more := Round { x: parent.width - 23px; y: -1px; size: 30px; glyph: "more"; ink: Theme.ink-2; label: "More for " + NotchData.detail.name; clicked => { NotchData.session-menu(root.key); } }
+        }
+        if NotchData.detail.asked != "" || NotchData.detail-story.length > 0 || NotchData.detail.now != "" : VerticalLayout { spacing: 0px;
+            if NotchData.detail.asked != "" : Quiet { text: "You asked: " + NotchData.detail.asked; font-size: 13px; overflow: elide; }
+            if NotchData.detail.asked != "" && (NotchData.detail-story.length > 0 || NotchData.detail.now != "") : Rectangle { height: 8px; }
+            for step in NotchData.detail-story : StoryLine { step: step; }
+            // What it does now stands largest.
+            if NotchData.detail.now != "" : Rectangle { height: doing.height + 6px;
+                Sign { x: 0px; y: 6px + (doing-line.preferred-height - 14px) / 2; state: NotchData.detail.waits ? "Needs you" : "Working"; }
+                doing-line := Text { visible: false; text: "M"; font-size: doing.font-size; }
+                doing := Text { x: 26px; y: 6px; width: parent.width - 26px - lasts.width - 12px; height: min(self.preferred-height, doing-line.preferred-height * 2); text: NotchData.detail.now; wrap: word-wrap; overflow: elide; color: Theme.ink; font-weight: 500; font-size: root.side ? 17px : 19px; }
+                lasts := Quiet { x: parent.width - self.width; y: 6px; width: self.text == "" ? 0px : self.preferred-width + 1px; height: doing-line.preferred-height; text: NotchData.detail.lasts == when.text ? "" : NotchData.detail.lasts; vertical-alignment: center; }
+            }
+        }
+        if NotchData.detail.trouble != "" : Rectangle { height: trouble.preferred-height; trouble := Text { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: NotchData.detail.trouble; color: Theme.warn; font-size: 14px; wrap: word-wrap; accessible-live-region: polite; } }
+        // Only while this view is on show: a hidden second copy of a question takes the keyboard from the one in sight.
+        for request[index] in root.key != "" ? NotchData.requests : [] : VerticalLayout { spacing: 12px;
+            if index > 0 : Divider { }
+            RequestCard { request: request; framed: false; flush: true; bare: request.session-key == root.key; }
+        }
+        // Its last words. Long ones are cut, so the text box stays in view.
+        if NotchData.detail.message != "" && !root.asking : said := Rectangle {
+            // Tasks need the room, and by then the message has been read.
+            private property <length> cap: line.preferred-height * (NotchData.detail-tasks.length > 0 ? 3 : 6);
+            private property <bool> long: full.preferred-height > self.cap + 1px;
+            // The rest would hide what it asks, so the question stays.
+            private property <bool> asked: said.long && !root.all && NotchData.detail.asks != "";
+            height: words.height + (said.asked ? question.height + 8px : 0px) + (said.long ? 40px : 0px);
+            line := Text { visible: false; text: "M"; font-size: words.font-size; }
+            full := Text { visible: false; width: root.width; text: NotchData.detail.message; wrap: word-wrap; font-size: words.font-size; }
+            words := Text { x: 0px; y: 0px; width: root.width; height: said.long && !root.all ? said.cap : full.preferred-height; text: NotchData.detail.message;
+                wrap: word-wrap; overflow: elide; color: Theme.ink; font-size: 15px; }
+            question := Text { visible: said.asked; x: 0px; y: words.height + 8px; width: root.width; height: min(self.preferred-height, line.preferred-height * 3); text: NotchData.detail.asks; wrap: word-wrap; overflow: elide; color: Theme.ink; font-size: 15px; }
+            if said.long : NotchButton { x: 0px; y: parent.height - 32px; text: root.all ? "Show less" : "Show all"; clicked => { root.all = !root.all; } }
+        }
+        if NotchData.detail.helpers != "" : Quiet { text: NotchData.detail.helpers; overflow: elide; }
+        if NotchData.detail-tasks.length > 0 : NextTasks { key: root.key; used => { if root.box-on { box.take-focus(); } } }
+        if NotchData.detail.error != "" : Rectangle { height: problem.preferred-height; problem := Text { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: NotchData.detail.error; color: Theme.notch-bad; font-size: 12px; wrap: word-wrap; accessible-live-region: polite; } }
+        box := Composer { key: root.key; shown: root.box-on;
+            hint: root.stuck ? "Tell it what to try" : root.at-work ? "What should it do after this?" : "What should it do next?";
+            left => { root.writing = false; }
+        }
+        if !NotchData.detail.can-send && !root.at-work && !root.asking : Rectangle { height: cannot.preferred-height; cannot := Quiet { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: "Nubi cannot type into this terminal. Open it to answer."; wrap: word-wrap; } }
+        if root.listed && !root.at-work && NotchData.detail-files.length > 0 : VerticalLayout {
+            for file[index] in NotchData.detail-files : Press { height: 28px; border-radius: 8px; label: "Show " + file + " in its folder"; clicked => { NotchData.reveal-file(root.key, index); }
+                Text { x: 8px; y: 0px; width: parent.width - 34px; height: 100%; text: file; vertical-alignment: center; overflow: elide; font-family: Theme.mono; font-size: 12px; color: parent.hot ? Theme.ink : Theme.ink-2; }
+                Glyph { visible: parent.hot; x: parent.width - 22px; y: 7px; width: 14px; height: 14px; name: "folder"; ink: Theme.ink-2; }
+            }
+        }
+        // A request brings its own buttons, and the box takes their place while the person writes.
+        if !root.asking && !(root.at-work && root.box-on) : Rectangle { height: 32px;
+            HorizontalLayout { x: root.at-work && (NotchData.detail.can-send || NotchData.detail.waits) ? 0px : -10px; y: 0px; width: self.preferred-width; height: 32px; spacing: 6px;
+                if root.at-work && NotchData.detail.can-send && !NotchData.detail.waits : NotchButton { text: root.stuck ? "Tell it what to try" : "Add a next task"; primary: root.stuck; clicked => { root.writing = true; box.take-focus(); } }
+                if !root.at-work && NotchData.detail-files.length > 0 : NotchButton { text: root.listed ? "Hide files" : "Show files"; quiet: true; clicked => { root.listed = !root.listed; } }
+                if !root.at-work && NotchData.detail.can-diff : NotchButton { text: "See changes"; hint: "Opens git diff in a terminal"; quiet: true; clicked => { NotchData.session-run(root.key, "diff"); } }
+                NotchButton { text: "Open terminal"; primary: NotchData.detail.waits; quiet: !NotchData.detail.waits; clicked => { if Agents.settled() { NotchData.terminal(root.key); } } }
+            }
+        }
+    }
+}
+
+// After the lock screen or a break: what the agents did meanwhile. A row opens its session.
+component AwayCard inherits Rectangle {
+    height: rows.preferred-height;
+    rows := VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 4px;
+        HorizontalLayout { height: 32px; spacing: 8px; padding-left: 10px; padding-right: 10px;
+            Name { text: "While you were away"; }
+            Quiet { text: NotchData.away-span; vertical-alignment: center; horizontal-stretch: 1; }
+            NotchButton { text: "Got it"; clicked => { Agents.meant("away"); NotchData.away-seen(); } }
+        }
+        for agent in NotchData.away : Press { height: 48px; border-radius: 14px; label: agent.name + ", " + agent.state + ". " + agent.text; clicked => { NotchData.open-session(agent.key); }
+            ProviderMark { x: 10px; y: 8px; provider: agent.provider; }
+            Name { x: 38px; y: 5px; width: parent.width - 38px - state.width - 24px; height: 18px; text: agent.name; }
+            state := Text { x: parent.width - self.width - 10px; y: 5px; width: self.preferred-width + 1px; height: 18px; text: agent.state; vertical-alignment: center; font-size: 12px; font-weight: 500; color: agent.urgent ? Theme.warn : Theme.ink-2; }
+            Quiet { x: 38px; y: 24px; width: parent.width - 48px; height: 17px; text: agent.text; vertical-alignment: center; overflow: elide; }
+        }
+    }
+}
+
+export component SessionsPane inherits Rectangle {
+    in property <bool> side;
+    in property <bool> live; // Open and on this tab.
+    in property <bool> up; // The notch hangs from the bottom edge and grows upward.
+    // The words line up with the icons above; round buttons and names reach out of that line.
+    private property <length> pad: 10px;
+    private property <bool> named: NotchData.sessions.length > 1;
+    private property <bool> on: NotchData.detail.key != "";
+    out property <length> content-height: body.preferred-height;
+    // The names stand on the side that never moves, as in Tools: below they would jump from under the pointer.
+    body := VerticalLayout { x: 0px; y: 0px; width: root.width; height: self.preferred-height; alignment: start; padding-top: root.up || !root.named ? Theme.space : 2px;
+        if root.named && !root.up : Names { live: root.live; }
+        if root.named && !root.up : Rectangle { height: 10px; }
+        if !root.on && NotchData.away.length > 0 : AwayCard { }
+        // A request of an agent Nubi does not know. It must never be out of sight.
+        if !root.on : VerticalLayout { spacing: 12px; for request in NotchData.requests : RequestCard { request: request; framed: false; } }
+        Rectangle { visible: root.on; height: root.on ? view.height : 0px;
+            view := SessionView { x: root.pad; y: 0px; width: parent.width - 2 * root.pad; side: root.side; }
+        }
+        if !root.on && NotchData.sessions.length == 0 && NotchData.requests.length == 0 && NotchData.away.length == 0 : Empty { title: "No agents are running"; detail: "Start Claude or Codex in any terminal and it appears here."; }
+        if root.named && root.up : Rectangle { height: 10px; }
+        if root.named && root.up : Names { live: root.live; }
+    }
+}

@@ -15,16 +15,17 @@ pub struct Tray {
 impl Tray {
     pub fn new(host: &NativeHost) -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::new();
-        menu.append(&MenuItem::with_id("open", "Open settings", true, None))?;
+        menu.append(&MenuItem::with_id("open", "Open Nubi", true, None))?;
+        menu.append(&MenuItem::with_id("agents", "Open Agents", true, None))?;
         menu.append(&PredefinedMenuItem::separator())?;
         let dnd = CheckMenuItem::with_id("dnd", "Do not disturb", true, false, None);
         let sounds = CheckMenuItem::with_id("sounds", "Sounds", true, false, None);
         menu.append_items(&[
             &dnd,
             &sounds,
-            &MenuItem::with_id("refresh", "Refresh usage", true, None),
+            &MenuItem::with_id("refresh", "Update usage now", true, None),
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("quit", "Quit", true, None),
+            &MenuItem::with_id("quit", "Quit Nubi", true, None),
         ])?;
         let pixels = image::load_from_memory(include_bytes!("../assets/32x32.png"))?
             .into_rgba8();
@@ -62,6 +63,7 @@ pub struct Shortcuts {
     manager: GlobalHotKeyManager,
     current: Vec<HotKey>,
     pub launch: Option<u32>,
+    pub agents: Option<u32>,
 }
 
 impl Shortcuts {
@@ -70,12 +72,13 @@ impl Shortcuts {
             manager: GlobalHotKeyManager::new().map_err(|e| e.to_string())?,
             current: Vec::new(),
             launch: None,
+            agents: None,
         })
     }
 
     pub fn apply(&mut self, settings: &Settings) -> Result<(), String> {
-        let (dnd, launch) = parse_shortcuts(settings)?;
-        let next: Vec<_> = [dnd, launch].into_iter().flatten().collect();
+        let keys @ [dnd, launch, agents] = parse_shortcuts(settings)?;
+        let next: Vec<_> = keys.into_iter().flatten().collect();
         // Keep existing registrations while testing new combinations.
         let mut added = Vec::new();
         for key in next.iter().filter(|key| !self.current.contains(key)) {
@@ -83,8 +86,8 @@ impl Shortcuts {
                 for registered in added {
                     self.manager.unregister(registered).map_err(|e| e.to_string())?;
                 }
-                let shortcut = if Some(*key) == dnd { &settings.dnd_hotkey } else { &settings.launch_hotkey };
-                return Err(format!("Windows could not register {shortcut}. Choose another shortcut or disable it."));
+                let shortcut = if Some(*key) == dnd { &settings.dnd_hotkey } else if Some(*key) == agents { &settings.agents_hotkey } else { &settings.launch_hotkey };
+                return Err(format!("Another app already uses {}. Pick different keys or turn this off.", crate::panel_settings::key_names(shortcut).join(" + ")));
             }
             added.push(*key);
         }
@@ -93,6 +96,7 @@ impl Shortcuts {
         }
         self.current = next;
         self.launch = launch.map(|hotkey| hotkey.id());
+        self.agents = agents.map(|hotkey| hotkey.id());
         Ok(())
     }
 }
@@ -103,12 +107,13 @@ impl Drop for Shortcuts {
     }
 }
 
-pub fn parse_shortcuts(settings: &Settings) -> Result<(Option<HotKey>, Option<HotKey>), String> {
+/// Do not disturb, the launcher and the Agents window.
+pub fn parse_shortcuts(settings: &Settings) -> Result<[Option<HotKey>; 3], String> {
     let parse = |text: &str| {
         if text.trim().is_empty() {
             Ok(None)
         } else {
-            text.parse::<HotKey>().map(Some).map_err(|e| e.to_string())
+            text.parse::<HotKey>().map(Some).map_err(|_| format!("{text} does not work as a shortcut. Pick different keys."))
         }
     };
     let dnd = parse(&settings.dnd_hotkey)?;
@@ -117,10 +122,12 @@ pub fn parse_shortcuts(settings: &Settings) -> Result<(Option<HotKey>, Option<Ho
     } else {
         None
     };
-    if dnd.is_some() && dnd == launch {
-        return Err("The two keyboard shortcuts must differ.".into());
+    let agents = parse(&settings.agents_hotkey)?;
+    let keys = [dnd, launch, agents];
+    if (1..3).any(|index| keys[index].is_some() && keys[..index].contains(&keys[index])) {
+        return Err("Two shortcuts use the same keys. Pick different keys for one of them.".into());
     }
-    Ok((dnd, launch))
+    Ok(keys)
 }
 
 #[cfg(test)]
@@ -129,12 +136,16 @@ mod tests {
     #[test]
     fn shortcuts_respect_disabled_empty_and_conflicting_settings() {
         let mut settings = Settings::default();
-        assert!(parse_shortcuts(&settings).unwrap().1.is_some());
+        assert!(parse_shortcuts(&settings).unwrap()[1].is_some());
         settings.launch_hotkey = settings.dnd_hotkey.clone();
         assert!(parse_shortcuts(&settings).is_err());
         settings.launcher_enabled = false;
-        assert!(parse_shortcuts(&settings).unwrap().1.is_none());
+        assert!(parse_shortcuts(&settings).unwrap()[1].is_none());
         settings.dnd_hotkey.clear();
-        assert!(parse_shortcuts(&settings).unwrap().0.is_none());
+        assert!(parse_shortcuts(&settings).unwrap()[0].is_none());
+        settings.dnd_hotkey = settings.agents_hotkey.clone();
+        assert!(parse_shortcuts(&settings).is_err());
+        settings.agents_hotkey.clear();
+        assert!(parse_shortcuts(&settings).unwrap()[2].is_none());
     }
 }

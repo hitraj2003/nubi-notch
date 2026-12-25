@@ -2,24 +2,28 @@ use super::*;
 pub fn session_action(host: &NativeHost, key: &str, action: &str) -> Result<(), String> {
     match action {
         "jump" => {
-            let (window, pids, folder, name) = with(host, |state| {
-                state.sessions.get(key).map(|session| {
-                    let folder = session.cwd.as_deref().and_then(|cwd| {
-                        std::path::Path::new(cwd)
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                    });
-                    (session.window, session.pids.clone(), folder, session.name.clone())
-                })
-            })
-            .ok_or("unknown session")?;
-            if !nubi_core::winutil::focus_session_named(
-                window,
-                &pids,
-                folder.as_deref(),
-                Some(name.as_str()),
-            ) {
-                return Err("Terminal window not found".into());
+            use nubi_core::winutil::focus_session_named;
+            let session = with(host, |state| state.sessions.get(key).cloned()).ok_or("This session has ended")?;
+            let folder = session.cwd.as_deref().and_then(|cwd| std::path::Path::new(cwd).file_name()).map(|name| name.to_string_lossy().into_owned());
+            let name = Some(session.name.as_str());
+            // The session's own console knows its window. The rest are good guesses.
+            let window = session.action_target.as_ref().map_or(0, |target| target.window());
+            if window != 0 && focus_session_named(window, &[], None, None) {
+                return Ok(());
+            }
+            if let Some(job) = &session.job {
+                // It runs in the background: show the terminal that has it open, or open one.
+                if focus_session_named(0, &[], None, name) {
+                    return Ok(());
+                }
+                let cwd = session.cwd.as_deref().ok_or("This session has no recorded folder.")?;
+                return nubi_core::session_actions::open_terminal(cwd, Some(&format!("claude attach {job}")));
+            }
+            if session.action_target.as_ref().is_some_and(|target| !target.alive()) {
+                return Err("This terminal is closed".into());
+            }
+            if !focus_session_named(session.window, &session.pids, folder.as_deref(), name) {
+                return Err("Nubi cannot see the window of this terminal".into());
             }
         }
         "new" => {
@@ -32,6 +36,10 @@ pub fn session_action(host: &NativeHost, key: &str, action: &str) -> Result<(), 
             .ok_or("This session has no recorded folder.")?;
             nubi_core::session_actions::new_terminal(&cwd)?;
         }
+        "diff" => {
+            let cwd = with(host, |state| state.sessions.get(key).and_then(|session| session.cwd.clone())).ok_or("This session has no recorded folder.")?;
+            nubi_core::session_actions::open_terminal(&cwd, Some("git diff HEAD --stat --patch"))?;
+        }
         "close" => {
             let target = with(host, |state| {
                 state
@@ -39,7 +47,7 @@ pub fn session_action(host: &NativeHost, key: &str, action: &str) -> Result<(), 
                     .get(key)
                     .and_then(|session| session.action_target.clone())
             })
-            .ok_or("Cannot identify this agent process. Use Jump to close it in the terminal.")?;
+            .ok_or("Nubi cannot find this agent's process. Open its terminal and close it there.")?;
             target.close()?;
             with(host, |state| {
                 state.sessions.remove(key);
@@ -60,7 +68,7 @@ pub fn session_action(host: &NativeHost, key: &str, action: &str) -> Result<(), 
                 if session.compact_queued {
                     return Ok(None);
                 }
-                let target = session.action_target.clone().ok_or("Cannot identify this agent process. Use Jump and run /compact in the terminal.")?;
+                let target = session.action_target.clone().ok_or("Nubi cannot find this agent's process. Open its terminal and run /compact there.")?;
                 session.compact_queued = true;
                 session.action_error = None;
                 Ok::<_, String>(Some(target))

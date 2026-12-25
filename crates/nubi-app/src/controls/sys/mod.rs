@@ -8,8 +8,9 @@
 pub(crate) mod audio;
 pub use audio::Com;
 mod brightness;
-mod net;
-mod power;
+pub mod net;
+pub mod power;
+pub mod toggles;
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -18,6 +19,10 @@ use std::time::{Duration, Instant};
 pub struct Battery {
     pub percent: u8,
     pub charging: bool,
+    /// On mains power, charging or full.
+    pub plugged: bool,
+    /// Time left on battery, rounded down so it does not change on every read.
+    pub minutes: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -34,12 +39,18 @@ pub struct State {
     /// Connected Wi-Fi network and Bluetooth device names.
     pub network: Option<String>,
     pub bluetooth: Option<String>,
+    /// The networks or devices under the open tile.
+    pub list: Option<net::List>,
 }
 
 pub enum Command {
     Volume(f32),
     Mute(bool),
     Brightness(f32),
+    /// Keep the list of "wifi" or "bt" up to date. Empty: no list is open.
+    List(&'static str),
+    /// Join a saved network, by the name of its profile.
+    Join(String),
 }
 
 pub struct Sys {
@@ -54,6 +65,8 @@ const BRIGHTNESS_POLL: Duration = Duration::from_secs(2);
 /// After a change, keep reporting the value the user chose for this long, so a slow back end
 /// does not pull a slider back while it is being dragged.
 const HOLD: Duration = Duration::from_millis(1200);
+/// A network that is not joined by then will not be.
+const JOIN: Duration = Duration::from_secs(12);
 
 pub fn start() -> Sys {
     let (commands, command_rx) = mpsc::channel();
@@ -74,6 +87,9 @@ fn run(commands: &Receiver<Command>, states: &Sender<State>) {
     let mut brightness = None;
     let (mut network, mut bluetooth) = (None, None);
     let mut next_brightness = Instant::now();
+    let (mut open, mut list, mut next_list) = ("", None::<net::List>, Instant::now());
+    // The network that is being joined, and whether Windows refused at once.
+    let mut joining: Option<(String, Instant, bool)> = None;
     loop {
         let first = match commands.recv_timeout(POLL) {
             Ok(command) => Some(command),
@@ -87,6 +103,17 @@ fn run(commands: &Receiver<Command>, states: &Sender<State>) {
                 Command::Volume(value) => volume = Some(value),
                 Command::Mute(value) => mute = Some(value),
                 Command::Brightness(value) => level = Some(value),
+                Command::List(kind) => {
+                    (open, list, next_list) = (kind, None, Instant::now());
+                    if kind == "wifi" {
+                        net::scan();
+                    }
+                }
+                Command::Join(profile) => {
+                    let refused = !net::join(&profile);
+                    joining = Some((profile, Instant::now(), refused));
+                    next_list = Instant::now();
+                }
             }
         }
         let now = Instant::now();
@@ -110,6 +137,23 @@ fn run(commands: &Receiver<Command>, states: &Sender<State>) {
             bluetooth = net::bluetooth();
             next_brightness = now + BRIGHTNESS_POLL;
         }
+        if open.is_empty() {
+            joining = None;
+        } else if now >= next_list {
+            let mut latest = if open == "wifi" { net::networks() } else { net::devices() };
+            joining = joining.filter(|(_, since, _)| now.duration_since(*since) < JOIN * 2);
+            if let Some((profile, since, refused)) = &joining {
+                if let Some(item) = latest.items.iter_mut().find(|item| item.id == *profile && !item.on) {
+                    item.detail = if *refused || now.duration_since(*since) > JOIN { "Could not connect" } else { "Connecting…" }.into();
+                }
+            }
+            // Rows keep their place while the list is open, or a click could join the wrong network. New ones go to the end.
+            if let Some(before) = &list {
+                latest.items.sort_by_key(|item| before.items.iter().position(|old| old.id == item.id).unwrap_or(usize::MAX));
+            }
+            list = Some(latest);
+            next_list = now + BRIGHTNESS_POLL;
+        }
         let reading = sound.read();
         let (battery, saver) = power::read();
         let mut state = State {
@@ -121,6 +165,7 @@ fn run(commands: &Receiver<Command>, states: &Sender<State>) {
             saver,
             network: network.clone(),
             bluetooth: bluetooth.clone(),
+            list: list.clone(),
         };
         if let Some((value, at)) = held_volume {
             if now.duration_since(at) < HOLD {

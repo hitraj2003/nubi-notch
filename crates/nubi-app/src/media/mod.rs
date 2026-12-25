@@ -6,12 +6,13 @@ mod session;
 
 use crate::{MediaData, MediaLine, NotchWindow, OutputApp, OutputDevice};
 use lyrics::{Lyrics, Query};
+pub(crate) use output::describe;
 use session::{Command, Track, Update};
-use slint::{ComponentHandle, VecModel};
+use slint::{ComponentHandle, Model, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// `MediaData.lyrics-state` values.
 const LOADING: i32 = 0;
@@ -21,7 +22,24 @@ const NONE: i32 = 3;
 const OFF: i32 = 4;
 const INSTRUMENTAL: i32 = 5;
 
+/// How long a volume the user just set wins over older readings from Windows.
+const HOLD: Duration = Duration::from_millis(1200);
+
 type Found = (Query, Lyrics);
+
+/// Updates a list in place. Replacing the model would rebuild its rows and drop a slider mid-drag.
+fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    while model.row_count() > rows.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        match model.row_data(index) {
+            None => model.push(row),
+            Some(old) if old != row => model.set_row_data(index, row),
+            Some(_) => {}
+        }
+    }
+}
 
 pub struct Music {
     commands: Sender<Command>,
@@ -32,7 +50,10 @@ pub struct Music {
     found_rx: Receiver<Found>,
     lines: Rc<VecModel<MediaLine>>,
     output: output::Output,
-    output_state: output::State,
+    devices: Rc<VecModel<OutputDevice>>,
+    apps: Rc<VecModel<OutputApp>>,
+    /// When the user last moved an app volume or mute.
+    app_set: Option<Instant>,
     /// Ticks since the last sound output refresh.
     output_age: u32,
     timer: Option<slint::Timer>,
@@ -51,12 +72,16 @@ impl Music {
             found_rx,
             lines: Rc::new(VecModel::default()),
             output: output::start(),
-            output_state: output::State::default(),
+            devices: Rc::new(VecModel::default()),
+            apps: Rc::new(VecModel::default()),
+            app_set: None,
             output_age: 0,
             timer: None,
         }));
         let data = ui.global::<MediaData>();
         data.set_lines(this.borrow().lines.clone().into());
+        data.set_devices(this.borrow().devices.clone().into());
+        data.set_apps(this.borrow().apps.clone().into());
         let send = |command: fn() -> Command| {
             let this = this.clone();
             move || {
@@ -88,12 +113,29 @@ impl Music {
             let _ = owner.borrow().output.commands.send(output::Command::SetDefault(id.to_string()));
         });
         let owner = this.clone();
+        let weak = ui.as_weak();
+        data.on_use_next_device(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let this = owner.borrow();
+            let mut devices: Vec<OutputDevice> = this.devices.iter().collect();
+            let Some(next) = next_device(&devices) else { return };
+            for (index, device) in devices.iter_mut().enumerate() {
+                device.default = index == next;
+            }
+            let _ = this.output.commands.send(output::Command::SetDefault(devices[next].id.to_string()));
+            show_devices(&ui, &this.devices, devices);
+        });
+        let owner = this.clone();
         data.on_set_app_volume(move |name, volume| {
-            let _ = owner.borrow().output.commands.send(output::Command::SetVolume(name.to_string(), volume));
+            let mut this = owner.borrow_mut();
+            this.change_app(&name, |app| app.volume = volume);
+            let _ = this.output.commands.send(output::Command::SetVolume(name.to_string(), volume));
         });
         let owner = this.clone();
         data.on_set_app_mute(move |name, muted| {
-            let _ = owner.borrow().output.commands.send(output::Command::SetMute(name.to_string(), muted));
+            let mut this = owner.borrow_mut();
+            this.change_app(&name, |app| app.muted = muted);
+            let _ = this.output.commands.send(output::Command::SetMute(name.to_string(), muted));
         });
 
         let updates = media.updates;
@@ -107,15 +149,9 @@ impl Music {
                 match update {
                     Update::Track(track, at) => this.set_track(&ui, track.map(|track| (track, at))),
                     Update::Art(art) => {
-                        let data = ui.global::<MediaData>();
                         match art {
-                            Some(art) => {
-                                let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(art.width, art.height);
-                                buffer.make_mut_bytes().copy_from_slice(&art.rgba);
-                                data.set_art(slint::Image::from_rgba8(buffer));
-                                data.set_has_art(true);
-                            }
-                            None => data.set_has_art(false),
+                            Some(art) => show_cover(&ui, art.width, art.height, art.rgba),
+                            None => ui.global::<MediaData>().set_has_art(false),
                         }
                     }
                 }
@@ -189,38 +225,44 @@ impl Music {
         self.lyrics = lyrics;
     }
 
-    /// Moves the clock, the current lyric line and its sweep.
-    /// Applies sound output updates; refreshes once a second while the panel is open.
+    /// Shows an app's new level at once, before Windows confirms it.
+    fn change_app(&mut self, name: &str, change: impl FnOnce(&mut OutputApp)) {
+        self.app_set = Some(Instant::now());
+        let Some((index, mut app)) = self.apps.iter().enumerate().find(|(_, app)| app.name == name) else { return };
+        change(&mut app);
+        self.apps.set_row_data(index, app);
+    }
+
+    /// Applies sound output updates; refreshes while the Music or Controls tab is open.
     fn tick_output(&mut self, ui: &NotchWindow) {
         let data = ui.global::<MediaData>();
         if let Some(state) = self.output.states.try_iter().last() {
-            if state != self.output_state {
-                let devices: Vec<OutputDevice> = state
-                    .devices
-                    .iter()
-                    .map(|device| OutputDevice { id: device.id.as_str().into(), name: device.name.as_str().into(), default: device.default })
-                    .collect();
-                let apps: Vec<OutputApp> = state
-                    .apps
-                    .iter()
-                    .map(|app| OutputApp { name: app.name.as_str().into(), volume: app.volume, muted: app.muted })
-                    .collect();
-                data.set_devices(Rc::new(VecModel::from(devices)).into());
-                data.set_apps(Rc::new(VecModel::from(apps)).into());
-                self.output_state = state;
+            let devices = state.devices.into_iter();
+            show_devices(ui, &self.devices, named(devices.map(|device| (device.id, device.name, device.default))));
+            if self.app_set.is_none_or(|at| at.elapsed() >= HOLD) {
+                let apps = state.apps.into_iter();
+                sync(&self.apps, apps.map(|app| OutputApp { name: app.name.into(), volume: app.volume, muted: app.muted }).collect());
             }
         }
-        if !data.get_show_output() || !data.get_active() {
+        let (shown, list) = match ui.get_tab() {
+            4 => (true, ui.global::<crate::ControlsData>().get_list() == "output"),
+            5 => (data.get_active(), data.get_show_output()),
+            _ => (false, false),
+        };
+        if !ui.get_opened() || !shown {
+            // Read at once when the tab opens.
+            self.output_age = u32::MAX;
             return;
         }
-        self.output_age += 1;
-        // 20 ticks of 50 ms.
-        if self.output_age >= 20 {
+        self.output_age = self.output_age.saturating_add(1);
+        // Ticks of 50 ms: every second with a list open, else every two.
+        if self.output_age >= if list { 20 } else { 40 } {
             self.output_age = 0;
             let _ = self.output.commands.send(output::Command::Refresh);
         }
     }
 
+    /// Moves the clock, the current lyric line and its sweep.
     fn tick(&self, ui: &NotchWindow) {
         let Some((track, at)) = &self.track else { return };
         let data = ui.global::<MediaData>();
@@ -238,6 +280,69 @@ impl Music {
             data.set_line_progress(progress);
         }
     }
+}
+
+/// Shows a cover at each size the player draws. The software renderer scales roughly and clips
+/// square, so the sizes are made here, with round corners.
+pub(crate) fn show_cover(ui: &NotchWindow, width: u32, height: u32, rgba: Vec<u8>) {
+    let data = ui.global::<MediaData>();
+    let Some(cover) = image::RgbaImage::from_raw(width, height, rgba).filter(|_| width > 0 && height > 0) else {
+        data.set_has_art(false);
+        return;
+    };
+    let scale = ui.window().scale_factor();
+    let sized = |size: f32| rounded(&cover, (size * scale).round().max(1.) as u32);
+    data.set_art(sized(132.));
+    data.set_art_side(sized(96.));
+    data.set_art_small(sized(72.));
+    data.set_has_art(true);
+}
+
+/// The middle square of `cover`, `size` pixels wide.
+fn rounded(cover: &image::RgbaImage, size: u32) -> slint::Image {
+    use image::imageops::{crop_imm, resize, FilterType};
+    let side = cover.width().min(cover.height());
+    let middle = crop_imm(cover, (cover.width() - side) / 2, (cover.height() - side) / 2, side, side).to_image();
+    let mut square = resize(&middle, size, size, FilterType::Triangle);
+    // 12px on a 64px cover.
+    let radius = size as f32 * 12. / 64.;
+    // Distance past the start of the corner, from the nearest edge.
+    let past = |at: u32| (radius - (at.min(size - 1 - at) as f32 + 0.5)).max(0.);
+    for (x, y, pixel) in square.enumerate_pixels_mut() {
+        let covered = (radius + 0.5 - past(x).hypot(past(y))).clamp(0., 1.);
+        pixel.0[3] = (f32::from(pixel.0[3]) * covered) as u8;
+    }
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(square.as_raw(), size, size))
+}
+
+/// The output a click on "next" picks, or `None` when there is no other one.
+fn next_device(devices: &[OutputDevice]) -> Option<usize> {
+    let now = devices.iter().position(|device| device.default)?;
+    (devices.len() > 1).then(|| (now + 1) % devices.len())
+}
+
+/// Rows for the outputs Windows reports: id, Windows name, in use.
+fn named(devices: impl Iterator<Item = (String, String, bool)>) -> Vec<OutputDevice> {
+    devices
+        .map(|(id, full, default)| {
+            let said = describe(&full);
+            OutputDevice { id: id.into(), name: said.name.into(), detail: said.detail.into(), icon: said.icon.into(), default }
+        })
+        .collect()
+}
+
+fn show_devices(ui: &NotchWindow, model: &VecModel<OutputDevice>, devices: Vec<OutputDevice>) {
+    // Headphones for music and for calls can share a name; the detail tells them apart.
+    let label = |device: &OutputDevice| {
+        let shared = devices.iter().filter(|other| other.name == device.name).count() > 1;
+        if shared && !device.detail.is_empty() { slint::format!("{} ({})", device.name, device.detail) } else { device.name.clone() }
+    };
+    let data = ui.global::<MediaData>();
+    let now = devices.iter().find(|device| device.default);
+    data.set_device(now.map(label).unwrap_or_default());
+    data.set_device_icon(now.map_or_else(|| "airplay".into(), |device| device.icon.clone()));
+    data.set_next_device(next_device(&devices).map(|index| label(&devices[index])).unwrap_or_default());
+    sync(model, devices);
 }
 
 /// Friendly name for an app user model id like `Spotify.exe` or
@@ -268,6 +373,65 @@ fn app_name(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn app_volume_follows_the_whole_drag_and_escape_closes_the_panel() {
+        use crate::ui_test::*;
+        let _window = window(720, 700);
+        let ui = NotchWindow::new().unwrap();
+        ui.global::<crate::Theme>().set_reduced(true);
+        let data = ui.global::<MediaData>();
+        data.set_active(true);
+        data.set_show_output(true);
+        let app = |volume| OutputApp { name: "Player".into(), volume, muted: false };
+        let apps = Rc::new(VecModel::from(vec![app(50.)]));
+        data.set_apps(apps.clone().into());
+        let levels = Rc::new(RefCell::new(Vec::new()));
+        let log = levels.clone();
+        // Windows reports a fresh list after every change, as the worker does.
+        data.on_set_app_volume(move |_, volume| {
+            log.borrow_mut().push(volume.round() as i32);
+            sync(&apps, vec![app(volume)]);
+        });
+        ui.set_ready(true);
+        ui.set_opened(true);
+        ui.set_view_mode(3);
+        ui.set_tab(5);
+        ui.set_open_height(400.);
+        ui.set_along(ui.get_open_width());
+        ui.set_depth(400.);
+        ui.show().unwrap();
+        settle(&ui);
+        let (at, width, height) = tab_to(&ui, "Player volume");
+        let point = |part: f32| slint::LogicalPosition::new(at.x + width * part, at.y + height / 2.);
+        press(&ui, point(0.2));
+        for part in [0.4, 0.6, 0.8] {
+            drag(&ui, point(part));
+        }
+        release(&ui, point(0.8));
+        let mut seen = levels.take();
+        seen.dedup();
+        assert_eq!(seen, [20, 40, 60, 80]);
+        tab_to(&ui, "Player volume");
+        key(&ui, slint::platform::Key::RightArrow);
+        assert_eq!(levels.take(), [82]);
+        key(&ui, slint::platform::Key::Escape);
+        assert!(!data.get_show_output());
+        assert_eq!(focused_label(&ui), "Sound output", "focus returns to the opener");
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn next_device_wraps_and_needs_another_device() {
+        let device = |name: &str, default| OutputDevice { id: name.into(), name: name.into(), default, ..Default::default() };
+        assert_eq!(next_device(&[]), None);
+        assert_eq!(next_device(&[device("A", true)]), None);
+        assert_eq!(next_device(&[device("A", true), device("B", false)]), Some(1));
+        assert_eq!(next_device(&[device("A", false), device("B", true)]), Some(0));
+        assert_eq!(next_device(&[device("A", false), device("B", false)]), None);
+    }
+
     #[test]
     fn app_names() {
         assert_eq!(super::app_name("Spotify.exe"), "Spotify");

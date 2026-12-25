@@ -53,11 +53,10 @@ fn identity(pid: u32) -> Result<(Process, u64), String> {
 
 fn matches_agent(provider: &str, image: &str) -> bool {
     let name = image.rsplit(['\\', '/']).next().unwrap_or("");
-    match provider {
-        "claude" => name.eq_ignore_ascii_case("claude.exe"),
-        "codex" => name.eq_ignore_ascii_case("codex.exe"),
-        _ => false,
-    }
+    let name = name.to_ascii_lowercase();
+    // An update renames the program of a running session: "claude.exe.old.1798085140769.19056".
+    let name = name.split_once(".old.").map_or(name.as_str(), |(before, _)| before);
+    matches!((provider, name), ("claude", "claude.exe") | ("codex", "codex.exe"))
 }
 
 pub fn find_target(provider: &str, pids: &[u32]) -> Option<Target> {
@@ -74,7 +73,86 @@ pub fn find_target(provider: &str, pids: &[u32]) -> Option<Target> {
     })
 }
 
+/// The id of a Claude background session. It has no window of its own: `claude attach <id>` shows it.
+pub fn background_job(session_id: &str) -> Option<String> {
+    let home = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from).or_else(|| Some(dirs::home_dir()?.join(".claude")))?;
+    job_in(&home.join("sessions"), session_id)
+}
+
+fn job_in(sessions: &std::path::Path, session_id: &str) -> Option<String> {
+    std::fs::read_dir(sessions).ok()?.flatten().find_map(|file| {
+        let path = file.path();
+        if path.extension().is_none_or(|kind| kind != "json") {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let job = value["jobId"].as_str()?;
+        // It becomes part of a command line.
+        let safe = !job.is_empty() && job.len() <= 64 && job.chars().all(|letter| letter.is_ascii_alphanumeric());
+        (safe && value["kind"] == "bg" && value["sessionId"] == session_id).then(|| job.to_owned())
+    })
+}
+
+/// Prints the window that shows a session's console. Runs as a helper, because a process has one console.
+pub fn window_helper(args: &[String]) -> Result<(), String> {
+    use std::os::windows::io::{AsHandle, OwnedHandle};
+    use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole};
+    let target = target_from(args)?;
+    // Attaching to a console can replace the output handle.
+    let out: OwnedHandle = std::io::stdout().as_handle().try_clone_to_owned().map_err(|e| e.to_string())?;
+    let _process = target.verify()?;
+    unsafe {
+        FreeConsole();
+        if AttachConsole(target.pid) == 0 {
+            return Err("Cannot attach to the session console".into());
+        }
+    }
+    use std::io::Write;
+    write!(std::fs::File::from(out), "{}", crate::winutil::console_window()).map_err(|e| e.to_string())
+}
+
+fn target_from(args: &[String]) -> Result<Target, String> {
+    Ok(Target {
+        pid: args.get(2).and_then(|s| s.parse().ok()).ok_or("Missing process ID")?,
+        born: args.get(3).and_then(|s| s.parse().ok()).ok_or("Missing process identity")?,
+        provider: args.get(4).cloned().ok_or("Missing provider")?,
+    })
+}
+
 impl Target {
+    pub fn alive(&self) -> bool {
+        self.verify().is_ok()
+    }
+
+    /// The window that shows this session's terminal, or 0. Exact, even when one program owns several windows.
+    pub fn window(&self) -> u64 {
+        std::env::current_exe().map_or(0, |helper| self.window_with(&helper))
+    }
+
+    fn window_with(&self, helper: &std::path::Path) -> u64 {
+        use std::io::Read;
+        let child = Command::new(helper)
+            .args(["--find-window", &self.pid.to_string(), &self.born.to_string(), &self.provider])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { return 0 };
+        // A click waits for this.
+        for _ in 0..100 {
+            if let Ok(Some(_)) = child.try_wait() {
+                let mut text = String::new();
+                if let Some(mut out) = child.stdout.take() {
+                    let _ = out.read_to_string(&mut text);
+                }
+                return text.trim().parse().unwrap_or(0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        0
+    }
     pub fn available(&self) -> bool {
         self.verify().is_ok()
     }
@@ -107,33 +185,48 @@ impl Target {
     }
 
     pub fn compact(&self) -> Result<(), String> {
+        self.type_text("/compact")
+    }
+
+    /// Types into the agent's own console and presses Enter. A helper process does it: attaching to a
+    /// console is per process, and Nubi may have one of its own.
+    pub fn type_text(&self, text: &str) -> Result<(), String> {
+        self.type_with(&std::env::current_exe().map_err(|e| e.to_string())?, text)
+    }
+
+    fn type_with(&self, helper: &std::path::Path, text: &str) -> Result<(), String> {
+        use std::io::Write;
         let _process = self.verify()?;
-        let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        let mut child = Command::new(helper)
             .args([
-                "--compact-session",
+                "--type-session",
                 &self.pid.to_string(),
                 &self.born.to_string(),
                 &self.provider,
             ])
             .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
+            // Not an argument: other programs can read those.
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
+        if let Some(mut input) = child.stdin.take() {
+            let _ = input.write_all(text.as_bytes());
+        }
         for _ in 0..100 {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err("Could not send /compact to this console. Use Jump and run /compact in the terminal.".into())
+                    Err("Nubi could not type into this terminal. Open it and type there.".into())
                 };
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let _ = child.kill();
         let _ = child.wait();
-        Err("The console did not respond to /compact.".into())
+        Err("The terminal did not respond.".into())
     }
 }
 
@@ -190,22 +283,18 @@ pub fn open_terminal(cwd: &str, run: Option<&str>) -> Result<(), String> {
 }
 
 /// A short-lived process attaches to exactly one console. No foreground keystrokes.
-pub fn compact_helper(args: &[String]) -> Result<(), String> {
+pub fn type_helper(args: &[String]) -> Result<(), String> {
+    use std::io::Read;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Console::{
         AttachConsole, FreeConsole, GetConsoleProcessList, WriteConsoleInputW,
     };
-    let target = Target {
-        pid: args
-            .get(2)
-            .and_then(|s| s.parse().ok())
-            .ok_or("Missing process ID")?,
-        born: args
-            .get(3)
-            .and_then(|s| s.parse().ok())
-            .ok_or("Missing process identity")?,
-        provider: args.get(4).cloned().ok_or("Missing provider")?,
-    };
+    let target = target_from(args)?;
+    let mut text = String::new();
+    std::io::stdin().take(64 * 1024).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.trim().is_empty() {
+        return Err("Nothing to type".into());
+    }
     let _process = target.verify()?;
     unsafe {
         FreeConsole();
@@ -224,35 +313,46 @@ pub fn compact_helper(args: &[String]) -> Result<(), String> {
                 .map(|image| matches_agent("claude", &image) || matches_agent("codex", &image))
                 .unwrap_or(false)
     }) {
-        return Err("Several agents share this console; use /compact in the terminal".into());
+        return Err("Several agents share this console".into());
     }
     let input = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("CONIN$")
         .map_err(|e| e.to_string())?;
-    let records = compact_records();
-    let mut written = 0;
-    let ok = unsafe {
-        WriteConsoleInputW(
-            input.as_raw_handle() as HANDLE,
-            records.as_ptr(),
-            records.len() as u32,
-            &mut written,
-        )
+    let send = |text: &str| {
+        let records = key_records(text);
+        let mut written = 0;
+        let ok = unsafe {
+            WriteConsoleInputW(
+                input.as_raw_handle() as HANDLE,
+                records.as_ptr(),
+                records.len() as u32,
+                &mut written,
+            )
+        };
+        if ok == 0 || written != records.len() as u32 { Err("Console input failed".to_string()) } else { Ok(()) }
     };
-    if ok == 0 || written != records.len() as u32 {
-        return Err("Console input failed".into());
-    }
-    Ok(())
+    send(&typed(&text))?;
+    // Agents take a fast burst for a paste, and Enter inside a paste is a line break. Enter comes later.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    send("\r")
 }
 
-fn compact_records() -> Vec<windows_sys::Win32::System::Console::INPUT_RECORD> {
+/// What to type for a text. Enter on an open list of files or commands would pick from the list,
+/// so a text that ends in one gets a space, which closes it.
+fn typed(text: &str) -> String {
+    let text: String = text.replace("\r\n", "\n").chars().filter(|c| *c == '\n' || !c.is_control()).collect();
+    let text = text.trim();
+    let open = text.rsplit(char::is_whitespace).next().is_some_and(|word| word.starts_with('@') || (word.starts_with('/') && word.len() < text.len()));
+    if open { format!("{text} ") } else { text.into() }
+}
+
+fn key_records(text: &str) -> Vec<windows_sys::Win32::System::Console::INPUT_RECORD> {
     use windows_sys::Win32::System::Console::{
-        INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
+        INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED,
     };
-    "/compact\r"
-        .encode_utf16()
+    text.encode_utf16()
         .flat_map(|c| {
             [1, 0].map(|down| INPUT_RECORD {
                 EventType: KEY_EVENT as u16,
@@ -260,10 +360,15 @@ fn compact_records() -> Vec<windows_sys::Win32::System::Console::INPUT_RECORD> {
                     KeyEvent: KEY_EVENT_RECORD {
                         bKeyDown: down,
                         wRepeatCount: 1,
-                        wVirtualKeyCode: if c == 13 { 13 } else { 0 },
+                        // Ctrl+J is a line break in both agents.
+                        wVirtualKeyCode: match c {
+                            13 => 13,
+                            10 => u16::from(b'J'),
+                            _ => 0,
+                        },
                         wVirtualScanCode: 0,
                         uChar: KEY_EVENT_RECORD_0 { UnicodeChar: c },
-                        dwControlKeyState: 0,
+                        dwControlKeyState: if c == 10 { LEFT_CTRL_PRESSED } else { 0 },
                     },
                 },
             })
@@ -310,8 +415,11 @@ mod tests {
         assert!(find_target("claude", &[pid]).is_none());
     }
     #[test]
-    fn compact_is_only_fixed_command_with_enter() {
-        let records = compact_records();
+    fn text_is_typed_without_control_keys() {
+        assert_eq!(typed(" a\r\nb\u{1b}[A\t\u{3} \n"), "a\nb[A");
+        assert_eq!(typed("look at @src/a.rs"), "look at @src/a.rs ");
+        assert_eq!(typed("/compact"), "/compact");
+        let records = key_records("/compact\r");
         let text: String = records
             .iter()
             .step_by(2)
@@ -319,6 +427,81 @@ mod tests {
             .collect();
         assert_eq!(text, "/compact\r");
         assert_eq!(records.len(), 18);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture, launched only by a_reply_reaches_the_agents_own_console"]
+    fn type_fixture() {
+        if let Ok(target) = std::env::var("NUBI_TEST_TYPE_FIXTURE") {
+            let args: Vec<String> = target.split(' ').map(Into::into).collect();
+            type_helper(&args).unwrap();
+        }
+    }
+
+    /// Reads its console the way the agents do: raw, as a stream of characters.
+    #[test]
+    #[ignore = "subprocess fixture, launched only by a_reply_reaches_the_agents_own_console"]
+    fn console_fixture() {
+        use windows_sys::Win32::System::Console::{ReadConsoleW, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_INPUT};
+        use std::os::windows::io::AsRawHandle;
+        let Some(out) = std::env::var_os("NUBI_TEST_CONSOLE_FIXTURE") else { return };
+        let input = std::fs::OpenOptions::new().read(true).write(true).open("CONIN$").unwrap();
+        let handle = input.as_raw_handle() as HANDLE;
+        assert_ne!(unsafe { SetConsoleMode(handle, ENABLE_VIRTUAL_TERMINAL_INPUT) }, 0);
+        std::fs::write(&out, "ready").unwrap();
+        let mut reads: Vec<String> = vec![];
+        while !reads.iter().any(|read| read.contains('\r')) {
+            let mut buffer = [0u16; 512];
+            let mut count = 0;
+            unsafe { ReadConsoleW(handle, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut count, std::ptr::null()) };
+            reads.push(String::from_utf16_lossy(&buffer[..count as usize]));
+        }
+        std::fs::write(&out, serde_json::to_string(&reads).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_reply_reaches_the_agents_own_console() {
+        let dir = std::env::temp_dir().join(format!("nubi-type-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, out) = (dir.join("claude.exe"), dir.join("typed.txt"));
+        let me = std::env::current_exe().unwrap();
+        std::fs::copy(&me, &exe).unwrap();
+        // CREATE_NO_WINDOW gives the child a console of its own, without a window.
+        let fixture = |exe: &std::path::Path, name: &str| {
+            let mut command = Command::new(exe);
+            command.args(["--ignored", "--exact", &format!("session_actions::tests::{name}")]).creation_flags(CREATE_NO_WINDOW).stdout(Stdio::null()).stderr(Stdio::null());
+            command
+        };
+        let mut agent = fixture(&exe, "console_fixture").env("NUBI_TEST_CONSOLE_FIXTURE", &out).spawn().unwrap();
+        let wait = |wanted: &dyn Fn(&str) -> bool| {
+            for _ in 0..100 {
+                if let Some(text) = std::fs::read_to_string(&out).ok().filter(|text| wanted(text)) {
+                    return text;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            String::new()
+        };
+        assert_eq!(wait(&|text| text == "ready"), "ready");
+        let target = find_target("claude", &[agent.id()]).expect("Fixture must be identifiable");
+        let mut helper = fixture(&me, "type_fixture")
+            .env("NUBI_TEST_TYPE_FIXTURE", format!("nubi --type-session {} {} claude", target.pid, target.born))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        helper.stdin.take().unwrap().write_all("Fix the café test 日本 👍\nthen push".as_bytes()).unwrap();
+        let typed = helper.wait().unwrap();
+        let text = wait(&|text| text.starts_with('['));
+        let _ = agent.kill();
+        agent.wait().unwrap();
+        assert!(typed.success());
+        let reads: Vec<String> = serde_json::from_str(&text).expect("The fixture must see the text");
+        assert_eq!(reads.concat(), "Fix the café test 日本 👍\nthen push\r");
+        assert_eq!(reads.last().map(String::as_str), Some("\r"), "Enter arrives on its own: {reads:?}");
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
@@ -368,5 +551,34 @@ mod tests {
         // Remove only the two explicitly created test artifacts.
         std::fs::remove_file(&exe).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_background_session_is_known_by_its_file() {
+        let folder = std::env::temp_dir().join(format!("nubi-jobs-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+        write("1.json", r#"{"sessionId":"a","kind":"bg","jobId":"392b9bed"}"#);
+        write("2.json", r#"{"sessionId":"b","kind":"interactive"}"#);
+        write("3.json", r#"{"sessionId":"c","kind":"bg","jobId":"x; calc"}"#);
+        write("4.key", "no");
+        assert_eq!(job_in(&folder, "a").as_deref(), Some("392b9bed"));
+        for other in ["b", "c", "d"] {
+            assert_eq!(job_in(&folder, other), None, "{other}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_known_after_an_update_renamed_its_program() {
+        for (provider, image, known) in [
+            ("claude", r"C:\x\claude.exe", true),
+            ("claude", r"C:\x\Claude.exe.old.1798085140769.19056", true),
+            ("claude", r"C:\x\codex.exe", false),
+            ("claude", r"C:\x\claude.exe.txt", false),
+            ("codex", r"C:\x\codex.exe", true),
+        ] {
+            assert_eq!(matches_agent(provider, image), known, "{image}");
+        }
     }
 }

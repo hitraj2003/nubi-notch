@@ -1,68 +1,236 @@
+// Parts of the Nubi window: the kit's feel (press shrinks, release settles) on the panel tokens.
 import { Theme } from "theme.slint";
-import { ControlGlyph } from "icons.slint";
-import { PanelData, PageMotion } from "panel-data.slint";
-import { CssShadow, Toggle, Tile, Action } from "parity-widgets.slint";
+import { Kit } from "kit.slint";
+import { NotchData } from "notch-data.slint";
+import { PanelData } from "panel-data.slint";
+
+// Surfaces of the window, neutral like the notch. Words use Theme.ink.
+export global Paint {
+    out property <color> page: Theme.high-contrast ? Theme.contrast-bg : Theme.skin.used ? Theme.skin.page : Theme.dark ? #0f0f11 : #f3f3f2;
+    out property <color> rail: Theme.high-contrast ? Theme.contrast-bg : Theme.dark ? #161618 : #fafaf9;
+    out property <color> card: Theme.high-contrast ? Theme.contrast-bg : Theme.skin.used ? Theme.skin.row : Theme.dark ? #1c1c1f : #ffffff;
+    out property <color> float: Theme.high-contrast ? Theme.contrast-bg : Theme.skin.used ? Theme.skin.pop : Theme.dark ? #232327 : #ffffff;
+    out property <color> raised: Theme.high-contrast ? Theme.contrast-bg : Theme.skin.used ? Theme.skin.tile : Theme.dark ? #313136 : #ebebea;
+    out property <color> raised-over: Theme.high-contrast ? Theme.contrast-bg : Theme.skin.used ? Theme.skin.tile-over : Theme.dark ? #3d3d43 : #dededd;
+    // Rows and quiet buttons under the pointer.
+    out property <color> touch: Theme.high-contrast ? Theme.contrast-bg : Theme.skin.used ? Theme.skin.row-over : Theme.dark ? #ffffff12 : #1d1b170f;
+    out property <color> well: Theme.high-contrast ? Theme.contrast-bg : Theme.skin.used ? Theme.skin.page : Theme.dark ? #0f0f11 : #f3f3f2;
+    out property <color> line: Theme.high-contrast ? Theme.contrast-fg : Theme.skin.used ? Theme.skin.track : Theme.dark ? #ffffff14 : #1d1b1714;
+    out property <color> line-2: Theme.high-contrast ? Theme.contrast-fg : Theme.skin.used ? Theme.skin.edge : Theme.dark ? #ffffff24 : #1d1b1729;
+    out property <color> ink-2: Theme.high-contrast ? Theme.contrast-fg : Theme.skin.used ? Theme.skin.ink2 : Theme.dark ? #a5a5ad : #63626a;
+    out property <color> ink-3: Theme.high-contrast ? Theme.contrast-fg : Theme.skin.used ? Theme.skin.ink2 : Theme.dark ? #77777f : #8b8a92;
+    out property <color> bad: Theme.high-contrast ? Theme.contrast-fg : Theme.skin.used ? Theme.skin.bad : Theme.dark ? #ff6961 : #c23a34;
+}
+// One hint for the whole window, drawn last so no row can cover or clip it.
+export global PanelTip {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+    in-out property <length> height;
+}
 export component PanelInk inherits Text {
-    font-family: Theme.font; font-size: 13px; color: Theme.t1; vertical-alignment: center;
+    font-family: Theme.font; font-size: 14px; color: Theme.ink; vertical-alignment: center;
 }
-export component PanelCard inherits Rectangle {
-    // Cards rise 14px with the page cascade; a card-colored veil fades their contents.
-    private property <float> enter: PageMotion.reveal(self.y, 160, 320);
-    CssShadow { y: 6px * (1 - root.enter); width: 100%; height: 100%; }
-    Rectangle { y: 6px * (1 - root.enter); width: 100%; height: 100%; background: Theme.card; border-radius: 18px; border-width: Theme.high-contrast ? 1px : 0px; border-color: Theme.line; }
-    Rectangle { y: 6px * (1 - root.enter); width: 100%; height: 100%; @children }
-    if root.enter < 1 : Rectangle { y: 6px * (1 - root.enter); width: 100%; height: 100%; border-radius: 18px; background: Theme.card.transparentize(root.enter); }
+export component PanelName inherits PanelInk { font-family: Theme.semibold; font-weight: 600; overflow: elide; }
+export component Hair inherits Rectangle {
+    in property <length> inset: 20px;
+    y: 0px; height: 1px;
+    Rectangle { x: root.inset; y: 0px; width: root.width - root.inset * 2; height: 1px; background: Paint.line; }
 }
-export component PanelToggle inherits Rectangle {
-    out property <bool> has-focus: toggle.has-focus;
+// Line icons on a 24-unit grid (Lucide shapes).
+export component PanelGlyph inherits Path {
+    in property <string> name;
+    in property <brush> ink: Paint.ink-2;
+    width: 16px; height: 16px; // Icon size.
+    viewbox-width: 24; viewbox-height: 24; fill: transparent; stroke: root.ink; stroke-width: 1.5px; stroke-line-cap: round;
+    commands: name == "copy" ? "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"
+        : name == "close" ? "M18 6 6 18M6 6l12 12"
+        : name == "clock" ? "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M12 6v6l4 2"
+        : name == "compact" ? "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"
+        : name == "check" ? "M20 6 9 17l-5-5"
+        : name == "undo" ? "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"
+        : name == "previous" ? "M15 18l-6-6 6-6"
+        : name == "next" ? "M9 18l6-6-6-6"
+        : "M12 5v14M5 12h14";
+}
+
+// Everything clickable: hover, press, keyboard, focus ring and screen reader name in one place.
+export component PanelPress inherits Rectangle {
     in property <string> label;
-    in-out property <bool> checked;
-    callback toggled();
-    width: 40px; height: 24px;
-    toggle := Toggle { checked <=> root.checked; accessible-label: root.label; toggled => { root.toggled(); } }
+    in property <string> hint;
+    in property <bool> enabled: true;
+    in property <bool> checkable;
+    in property <bool> checked;
+    in property <color> rest: transparent;
+    in property <color> over: Paint.touch;
+    in property <color> down: root.over;
+    in property <float> shrink: 0.96;
+    // The request this control belongs to: focus on it holds the countdown.
+    in property <string> hold-id;
+    // Scrolls the page to this control when Tab reaches it.
+    in property <bool> reveals: true;
+    out property <bool> pressed: touch.pressed;
+    out property <bool> hovered: root.enabled && touch.has-hover;
+    out property <bool> has-focus: keys.has-focus;
+    out property <bool> ringed: keys.has-focus && root.by-key;
+    callback clicked();
+    callback key(KeyEvent) -> EventResult;
+    key(event) => { return reject; }
+    public function take-focus() { keys.focus(); }
+    private property <bool> by-key;
+    background: touch.pressed && root.enabled ? root.down : root.hovered ? root.over : root.rest;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    transform-scale: touch.pressed && root.enabled && !Theme.reduced ? root.shrink : 1;
+    animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
+    border-width: root.ringed ? 2px : 0px; border-color: Theme.ink;
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { keys.focus(); PanelTip.text = ""; root.clicked(); } }
+    // Zero size: over the TouchArea it would take the first click only to focus itself.
+    keys := FocusScope { width: 0px; height: 0px; enabled: root.enabled;
+        focus-changed-event(reason) => { root.by-key = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => { if event.text == " " || event.text == "\n" { root.clicked(); return accept; } return root.key(event); } }
+    changed has-focus => {
+        if root.has-focus && root.reveals && root.by-key { PanelData.focus-y = root.absolute-position.y; }
+        if root.hold-id != "" {
+            if root.has-focus { NotchData.focused-request = root.hold-id; }
+            else if NotchData.focused-request == root.hold-id { NotchData.focused-request = ""; }
+        }
+    }
+    forward-focus: keys;
+    accessible-role: button; accessible-label: root.label; accessible-description: root.hint; accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable; accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    private property <bool> hinting: root.hint != "" && (root.hovered || root.ringed);
+    changed hinting => {
+        if root.hinting { PanelTip.text = root.hint; PanelTip.x = root.absolute-position.x; PanelTip.y = root.absolute-position.y; PanelTip.width = root.width; PanelTip.height = root.height; }
+        else if PanelTip.text == root.hint { PanelTip.text = ""; }
+    }
+    @children
 }
-export component PanelTile inherits Rectangle {
-    in property <string> provider;
-    width: 28px; height: 28px;
-    Tile { provider: root.provider; }
+
+// An action in words. `primary` is the one main action of a view, `danger` the one that cannot be undone.
+export component PanelButton inherits PanelPress {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> quiet;
+    private property <color> full: root.danger ? (Theme.high-contrast ? Theme.notch-action : #cf3b35) : Theme.notch-action;
+    width: words.preferred-width + 30px; height: 32px; border-radius: 16px; // Hit target.
+    label: root.text;
+    rest: root.primary || root.danger ? root.full : root.quiet ? transparent : Paint.raised;
+    over: root.danger ? root.full.mix(black, Theme.high-contrast ? 1 : 0.88) : root.primary ? Theme.notch-action-hover : root.quiet ? Paint.touch : Paint.raised-over;
+    border-width: root.ringed ? 2px : Theme.high-contrast ? 1px : 0px;
+    opacity: root.enabled ? 1 : 0.45;
+    words := PanelInk { x: 0px; y: 0px; width: 100%; height: 100%; text: root.text; horizontal-alignment: center; font-family: Theme.semibold; font-weight: 600; font-size: 13px;
+        color: root.primary || (root.danger && Theme.high-contrast) ? Theme.notch-action-ink : root.danger ? white : root.quiet && !root.hovered ? Paint.ink-2 : Theme.ink; animate color { duration: Theme.reduced ? 0ms : 180ms; } }
 }
-component CalButton inherits Rectangle {
-    in property <bool> next; in property <string> label; callback clicked();
-    width: 28px; height: 28px; border-radius: 8px;
-    background: t.pressed ? Theme.card-3 : t.has-hover ? Theme.card-2 : transparent;
-    animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
-    ControlGlyph { name: root.next ? "next" : "previous"; ink: t.has-hover || t.pressed ? Theme.t1 : Theme.t2; }
-    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    accessible-role: button; accessible-label: root.label; accessible-action-default => { root.clicked(); }
+// A quiet icon action. Its name is the hint.
+export component PanelRound inherits PanelPress {
+    in property <string> glyph;
+    in property <bool> danger;
+    width: 32px; height: 32px; border-radius: 16px; shrink: 0.9; hint: root.label; // Hit target.
+    opacity: root.enabled ? 1 : 0.4;
+    PanelGlyph { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.glyph;
+        ink: root.hovered ? (root.danger ? Paint.bad : Theme.ink) : Paint.ink-2; }
 }
+
+component SwitchTrack inherits Rectangle {
+    in property <bool> on;
+    in property <bool> pressed;
+    width: 38px; height: 22px; border-radius: 11px;
+    background: root.on ? Theme.acc : Theme.high-contrast ? Theme.contrast-bg : Theme.dark ? #4a4a50 : #cfcfd3;
+    border-width: Theme.high-contrast ? 1px : 0px; border-color: Paint.line;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; }
+    Rectangle { x: root.on ? root.width - self.width - 3px : 3px; y: 3px; width: root.pressed ? 20px : 16px; height: 16px; border-radius: 8px;
+        // Every accent but yellow has an ink that reads on it; yellow keeps the white knob.
+        background: Theme.high-contrast ? (root.on ? Theme.acc-ink : Theme.ink) : root.on && Theme.panel-accent != "yellow" ? Theme.acc-ink : white;
+        drop-shadow-blur: Theme.high-contrast ? 0px : 3px; drop-shadow-offset-y: 1px; drop-shadow-color: #00000040;
+        animate x, width { duration: Theme.reduced ? 0ms : 300ms; easing: Kit.settle; } }
+}
+export component PanelToggle inherits PanelPress {
+    // The owner of the value decides it. Setting it here on a click would cut the binding, and
+    // the switch would then miss later changes such as Discard.
+    callback toggled(bool);
+    width: 46px; height: 32px; border-radius: 16px; over: transparent; shrink: 1; opacity: root.enabled ? 1 : 0.4; // Hit target.
+    checkable: true; accessible-role: checkbox;
+    clicked => { root.toggled(!root.checked); }
+    SwitchTrack { x: parent.width - self.width; y: 5px; on: root.checked; pressed: root.pressed; }
+}
+// A whole row that is a switch.
+export component PanelSwitchRow inherits PanelPress {
+    in property <string> text;
+    height: 36px; border-radius: 12px; shrink: 1; over: transparent;
+    checkable: true; accessible-role: checkbox; label: root.text;
+    PanelInk { x: 42px; y: 0px; width: parent.width - 94px; height: 100%; text: root.text; overflow: elide; }
+    SwitchTrack { x: parent.width - self.width - 8px; y: 7px; on: root.checked; pressed: root.pressed; }
+    @children
+}
+
+// A few exclusive views on one track; the thumb glides.
+export component PanelSwitcher inherits Rectangle {
+    in property <[string]> labels;
+    in-out property <int> selected;
+    private property <length> part: (root.width - 4px) / max(1, root.labels.length);
+    width: root.labels.length * 78px; height: 32px; border-radius: 16px; background: Theme.dark ? Paint.card : Paint.raised; // Longest name plus its insets.
+    border-width: Theme.high-contrast ? 1px : 0px; border-color: Paint.line;
+    Rectangle { x: 2px + root.selected * root.part; y: 2px; width: root.part; height: 28px; border-radius: 14px; background: Theme.high-contrast ? Theme.acc : Theme.dark ? Paint.raised-over : Paint.card;
+        animate x { duration: Theme.reduced ? 0ms : 380ms; easing: Kit.settle; } }
+    for name[index] in root.labels : PanelPress {
+        x: 2px + index * root.part; y: 2px; width: root.part; height: 28px; border-radius: 14px; over: transparent; reveals: false;
+        label: name; checkable: true; checked: root.selected == index;
+        clicked => { root.selected = index; }
+        key(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                root.selected = clamp(root.selected + (event.text == Key.LeftArrow ? -1 : 1), 0, root.labels.length - 1);
+                return accept;
+            }
+            return reject;
+        }
+        PanelInk { x: 0px; y: 0px; width: 100%; height: 100%; text: name; horizontal-alignment: center; font-family: Theme.semibold; font-weight: 600; font-size: 13px;
+            color: root.selected == index ? (Theme.high-contrast ? Theme.acc-ink : Theme.ink) : parent.hovered ? Theme.ink : Paint.ink-2; animate color { duration: Theme.reduced ? 0ms : 180ms; } }
+    }
+}
+
+// The surface a list of rows sits on. Rows separate themselves with a Hair.
+export component PanelGroup inherits Rectangle {
+    height: list.preferred-height; border-radius: 18px; background: Paint.card;
+    border-width: Theme.high-contrast ? 1px : 0px; border-color: Paint.line;
+    list := VerticalLayout { x: 0px; y: 0px; width: root.width; height: self.preferred-height; @children }
+}
+// What floats above the window: dialogs, menus and pickers.
+export component PanelSheet inherits Rectangle {
+    private property <bool> shown;
+    init => { self.shown = true; }
+    border-radius: 22px; background: Paint.float;
+    border-width: 1px; border-color: Theme.dark ? Paint.line-2 : Paint.line;
+    drop-shadow-blur: Theme.high-contrast ? 0px : 32px; drop-shadow-offset-y: 14px; drop-shadow-color: Theme.dark ? #000000cc : #1d1b1738;
+    opacity: self.shown ? 1 : 0; transform-scale: self.shown || Theme.reduced ? 1 : 0.96;
+    animate opacity { duration: Theme.reduced ? 0ms : 180ms; }
+    animate transform-scale { duration: Theme.reduced ? 0ms : 300ms; easing: Kit.settle; }
+}
+
 export component PanelDate inherits Rectangle {
-    out property <bool> has-focus: action.has-focus;
     in property <string> field;
     in property <string> label;
-    height: 32px;
-    action := Action { text: "Add a date"; accessible-label: "Add a date: " + root.label; clicked => { PanelData.date-field = root.field; PanelData.calendar-move(0); picker.show(); } }
-    picker := PopupWindow { y: root.height + 6px; width: 252px; close-policy: close-on-click-outside;
-        Rectangle { height: cal.preferred-height; border-radius: 14px; background: Theme.card;
-            border-width: 1px; border-color: Theme.dark ? Theme.line-2 : Theme.line;
-            drop-shadow-blur: Theme.high-contrast ? 0px : 28px; drop-shadow-offset-y: 16px; drop-shadow-color: Theme.dark ? #000000cc : #281e0a47;
-            private property <bool> shown; init => { self.shown = true; }
-            opacity: self.shown ? 1 : 0; transform-scale: self.shown ? 1 : 0.97;
-            animate opacity { duration: Theme.reduced ? 0ms : 150ms; }
-            animate transform-scale { duration: Theme.reduced ? 0ms : 250ms; easing: cubic-bezier(0.2,0.9,0.25,1); }
-            cal := VerticalLayout { padding: 10px; spacing: 6px;
-                HorizontalLayout { height: 28px;
-                    CalButton { label: "Previous month"; clicked => { PanelData.calendar-move(-1); } }
-                    PanelInk { horizontal-stretch: 1; text: PanelData.calendar-title; horizontal-alignment: center; font-weight: 500; }
-                    CalButton { next: true; label: "Next month"; clicked => { PanelData.calendar-move(1); } }
+    width: action.width; height: 32px;
+    action := PanelButton { x: 0px; y: 0px; text: "Add a date"; label: "Add a date: " + root.label; clicked => { PanelData.date-field = root.field; PanelData.calendar-move(0); picker.show(); } }
+    picker := PopupWindow { x: root.width - self.width; y: root.height + 6px; width: 252px; height: 280px; close-policy: close-on-click-outside; // Seven 32px days plus insets; six weeks at most.
+        PanelSheet { x: 0px; y: 0px; width: 100%; height: cal.preferred-height; border-radius: 18px;
+            cal := VerticalLayout { padding: 14px; spacing: 4px;
+                HorizontalLayout { height: 32px;
+                    PanelRound { glyph: "previous"; label: "Previous month"; hint: ""; reveals: false; clicked => { PanelData.calendar-move(-1); } }
+                    PanelName { horizontal-stretch: 1; text: PanelData.calendar-title; horizontal-alignment: center; }
+                    PanelRound { glyph: "next"; label: "Next month"; hint: ""; reveals: false; clicked => { PanelData.calendar-move(1); } }
                 }
-                HorizontalLayout { height: 20px; for d in ["Mo","Tu","We","Th","Fr","Sa","Su"] : PanelInk { width: 32px; text: d; font-size: 11px; color: Theme.t3; horizontal-alignment: center; } }
-                Rectangle { height: 6 * 32px;
-                    for day[i] in PanelData.calendar : Rectangle { x: mod(i, 7) * 32px; y: floor(i / 7) * 32px; width: 32px; height: 32px; border-radius: 8px;
-                        background: cell.pressed ? Theme.card-3 : day.label != "" && cell.has-hover ? Theme.card-2 : transparent;
-                        animate background { duration: Theme.reduced ? 0ms : 150ms; }
-                        PanelInk { width: 100%; height: 100%; text: day.label; horizontal-alignment: center; font-family: Theme.num; font-size: 12px; }
+                HorizontalLayout { height: 20px; for d in ["Mo","Tu","We","Th","Fr","Sa","Su"] : PanelInk { width: 32px; text: d; font-size: 12px; color: Paint.ink-2; horizontal-alignment: center; } }
+                Rectangle { height: (PanelData.calendar.length < 42 || PanelData.calendar[35].label != "" ? 6 : PanelData.calendar[28].label != "" ? 5 : 4) * 32px;
+                    for day[i] in PanelData.calendar : Rectangle { x: mod(i, 7) * 32px; y: floor(i / 7) * 32px; width: 32px; height: 32px; border-radius: 16px; visible: day.label != "";
+                        background: day.label != "" && (cell.pressed || cell.has-hover) ? Paint.raised : transparent;
+                        animate background { duration: Theme.reduced ? 0ms : 180ms; }
+                        PanelInk { x: 0px; y: 0px; width: 100%; height: 100%; text: day.label; horizontal-alignment: center; font-family: Theme.num; font-size: 13px; }
                         cell := TouchArea { enabled: day.label != ""; mouse-cursor: pointer; clicked => { PanelData.calendar-pick(day.date); picker.close(); } }
                         accessible-role: button; accessible-label: day.date;
+                        accessible-action-default => { if day.label != "" { PanelData.calendar-pick(day.date); picker.close(); } }
                     }
                 }
             }

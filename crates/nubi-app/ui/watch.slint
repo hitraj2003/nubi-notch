@@ -1,0 +1,190 @@
+// The Agents window: an eye on every working terminal. Its last steps, what it is doing now, and what it did when it is done.
+// A click on a row opens the whole story and the message box.
+// Small enough to stay beside the terminals. Not a chat: a message goes to the terminal, the talk stays there.
+// Rules: docs/design-language.md. Plan: docs/plans/2026-12-24-sessions-usage-controls.md.
+import { Theme } from "theme.slint";
+import { Kit, Press, Round, Sign, Effect } from "kit.slint";
+import { ProviderMark } from "parity-widgets.slint";
+import { NotchData, NotchRequest, StoryRow } from "notch-data.slint";
+import { NotchButton, RequestCard } from "notch-cards.slint";
+import { StoryLine } from "agent-view.slint";
+import { Paint } from "panel-widgets.slint";
+
+export struct WatchRow {
+    key: string, provider: string, name: string, state: string, ago: string, working: bool, attention: bool,
+    // Many agents can work in one folder, so it only stands beside the name.
+    folder: string,
+    // The request it works on, the last steps, what it does now and for how long. "now" is empty when it is not working.
+    asked: string, steps: [StoryRow], now: string, lasts: string,
+    // What it waits for.
+    requests: [NotchRequest],
+    // Why it does not get on. Empty when it does.
+    trouble: string,
+    // What it did or said at the end, and the facts: time, files, tests.
+    report: string, facts: string,
+    // Helpers or tasks that come next.
+    more: string,
+    // Nubi can type into its terminal. A row is open until the person closes it.
+    can-send: bool, free: bool, open: bool,
+}
+
+export global WatchData {
+    in-out property <[WatchRow]> rows: [];
+    // Of agents that have no row.
+    in-out property <[NotchRequest]> requests: [];
+    // "2 working, 1 finished".
+    in-out property <string> summary;
+    // Someone waits for the person: their sign blinks.
+    in-out property <bool> asking;
+    in-out property <bool> lit: true;
+    // The pointer is over the list: its order must not change now.
+    in-out property <bool> listing;
+    in-out property <bool> on-top;
+    // The box that was just opened takes the keyboard.
+    in-out property <string> fresh;
+    callback keep-on-top(bool);
+    callback open-settings();
+    callback write(string, bool);
+    callback edited(string, string);
+    pure callback draft(string) -> string;
+}
+
+// Words for the terminal. Stays while its row is open, also after sending.
+component MessageBox inherits Rectangle {
+    in property <WatchRow> agent;
+    in-out property <bool> typing;
+    private property <string> key: root.agent.key;
+    private property <string> error;
+    private property <string> sent;
+    function load() { reply.text = WatchData.draft(root.key); reply.set-selection-offsets(1000000, 1000000); if WatchData.fresh == root.key { WatchData.fresh = ""; reply.focus(); } }
+    function send() {
+        if reply.text == "" { return; }
+        root.sent = root.agent.free ? "Sent" : "It gets this when it is done";
+        root.error = NotchData.tell(root.key, reply.text);
+        if root.error == "" { reply.text = ""; WatchData.edited(root.key, ""); } else { root.sent = ""; }
+    }
+    init => { root.load(); }
+    changed key => { root.error = ""; root.sent = ""; root.load(); }
+    height: field.height + (note.text == "" ? 0px : 22px);
+    field := Rectangle { x: 0px; y: 0px; width: parent.width; height: max(40px, min(measure.preferred-height, one.preferred-height * 5) + 22px); border-radius: 20px; background: Paint.raised;
+        border-width: reply.has-focus && Kit.keys ? 2 * Theme.pixel : Theme.high-contrast ? Theme.pixel : 0px; border-color: reply.has-focus && Kit.keys ? Theme.info : Theme.ink;
+        one := Text { visible: false; text: "M"; font-size: Theme.body-size; }
+        measure := Text { visible: false; width: scroll.width; text: reply.text + "\u{200b}"; wrap: char-wrap; font-size: Theme.body-size; }
+        TouchArea { mouse-cursor: text; clicked => { reply.focus(); } }
+        FocusScope { width: parent.width; height: parent.height; focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == "\n" && !event.modifiers.shift && reply.preedit-text == "" { root.send(); return accept; }
+                return reject;
+            }
+            Text { x: 16px; y: 11px; width: parent.width - 64px; overflow: elide; visible: reply.text == "" && reply.preedit-text == ""; color: Paint.ink-2; font-size: Theme.body-size;
+                text: root.agent.free ? "What should it do next?" : "Add a task for when it is done"; }
+            scroll := Flickable { x: 16px; y: 11px; width: parent.width - 64px; height: parent.height - 22px; content-width: self.width; content-height: max(self.height, measure.preferred-height);
+                reply := TextInput { width: scroll.width; height: max(scroll.height, measure.preferred-height); single-line: false; wrap: char-wrap; color: Theme.ink; font-size: Theme.body-size; vertical-alignment: top;
+                    accessible-label: "Message to " + root.agent.name;
+                    cursor-position-changed(at) => {
+                        if at.y < -scroll.content-y { scroll.content-y = -at.y; }
+                        else if at.y + one.preferred-height > -scroll.content-y + scroll.height { scroll.content-y = min(0px, scroll.height - at.y - one.preferred-height); }
+                    }
+                    changed has-focus => { root.typing = self.has-focus; }
+                    edited => { root.sent = ""; WatchData.edited(root.key, self.text); }
+                }
+            }
+        }
+        Round { x: parent.width - 36px; y: parent.height - 36px; glyph: "send"; strong: true; enabled: reply.text != ""; label: root.agent.free ? "Send" : "Add task"; clicked => { root.send(); reply.focus(); } }
+    }
+    note := Text { x: 16px; y: field.height + 5px; width: parent.width - 32px; height: 17px; overflow: elide; vertical-alignment: center; font-size: 12px; accessible-live-region: polite;
+        text: root.error != "" ? root.error : root.sent; color: root.error != "" ? Theme.notch-bad : Paint.ink-2; }
+}
+
+component Terminal inherits Rectangle {
+    in property <WatchRow> agent;
+    private property <bool> asking: root.agent.state == "Needs you";
+    private property <bool> boxed: root.agent.open && root.agent.can-send && (!root.asking || root.typing); // Never away from someone typing.
+    private property <bool> typing;
+    height: body.preferred-height + 26px;
+    private property <bool> stuck: root.agent.state == "May be stuck";
+    glow := Effect { x: 0px; y: 0px; width: 100%; height: 100%; state: root.agent.state; key: root.agent.key; lit: WatchData.lit; }
+    accessible-role: list-item;
+    accessible-label: root.agent.name + " in " + root.agent.folder + ", " + root.agent.state + (root.agent.ago == "" ? "" : " " + root.agent.ago) + ". " + (root.agent.working ? root.agent.now + ". " + root.agent.trouble : root.agent.report);
+    // Everything that is not a button opens the row. Nothing leaves this window by it.
+    Press { x: 0px; y: 0px; width: 100%; height: 100%; shrink: 1; over: Paint.touch; checkable: true; checked: root.agent.open; label: (root.agent.open ? "Close the story of " : "Open the story of ") + root.agent.name;
+        clicked => { WatchData.write(root.agent.key, !root.agent.open); } }
+    Rectangle { x: 0px; y: 0px; width: 100%; height: Theme.pixel; background: Paint.line; }
+    Rectangle { x: 0px; y: 0px; width: 3px; height: 100%; background: glow.tone; opacity: root.asking && !WatchData.lit ? 0.25 : 1; animate opacity { duration: Theme.reduced ? 0ms : 220ms; } }
+    body := VerticalLayout { x: 20px; y: 13px; width: root.width - 40px; height: self.preferred-height; alignment: start; spacing: 6px;
+        Rectangle { height: 20px;
+            ProviderMark { x: 0px; y: 2px; provider: root.agent.provider; }
+            title := Text { x: 26px; y: 0px; width: min(self.preferred-width + 1px, max(0px, sign.x - 38px)); height: 100%; text: root.agent.name; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 14px; vertical-alignment: center; overflow: elide; }
+            // Only where it fits whole or nearly: a cut name matters more.
+            Text { x: title.x + title.width + 8px; y: 0px; width: max(0px, sign.x - self.x - 12px); height: 100%; visible: self.width > 28px; text: root.agent.folder; color: Paint.ink-2; vertical-alignment: center; overflow: elide; }
+            sign := Sign { x: state.x - 20px; y: 3px; state: root.agent.state; lit: WatchData.lit; calm: Paint.ink-2; }
+            state := Text { x: when.x - self.width - (when.text == "" ? 0px : 6px); y: 0px; width: self.preferred-width + 1px; height: 100%; vertical-alignment: center; text: root.agent.state;
+                font-family: Theme.semibold; font-weight: 600; color: root.stuck ? Theme.notch-bad : root.agent.attention ? Theme.warn : Theme.ink; }
+            when := Text { x: parent.width - self.width; y: 0px; width: self.text == "" ? 0px : self.preferred-width + 1px; height: 100%; vertical-alignment: center; text: root.agent.ago; color: Paint.ink-2; }
+        }
+        if root.agent.open && root.agent.asked != "" : Text { text: "You asked: " + root.agent.asked; color: Paint.ink-2; overflow: elide; }
+        if root.agent.steps.length > 0 || root.agent.now != "" : VerticalLayout { spacing: 0px;
+            for step in root.agent.steps : StoryLine { step: step; size: 13px; }
+            if root.agent.now != "" : Rectangle { height: doing.preferred-height + 5px;
+                Sign { x: 0px; y: 3px + (doing.preferred-height - 14px) / 2; state: root.asking ? "Needs you" : "Working"; lit: WatchData.lit; }
+                doing := Text { x: 26px; y: 3px; width: parent.width - 26px - lasts.width - 12px; text: root.agent.now; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 14px; overflow: elide; }
+                lasts := Text { x: parent.width - self.width; y: 3px; width: self.text == "" ? 0px : self.preferred-width + 1px; height: doing.preferred-height; text: root.agent.lasts; color: Paint.ink-2; font-size: 12px; vertical-alignment: center; }
+            }
+        }
+        if root.agent.trouble != "" : Rectangle { height: trouble.preferred-height; trouble := Text { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: root.agent.trouble; color: root.stuck ? Theme.notch-bad : Theme.warn; wrap: word-wrap; } }
+        for request in root.agent.requests : RequestCard { request: request; framed: false; bare: true; command-size: 14px; }
+        // A report is a glance: three lines, all of it when the row is open.
+        if root.agent.report != "" : Rectangle { height: said.height;
+            line := Text { visible: false; text: "M"; font-size: said.font-size; }
+            said := Text { x: 0px; y: 0px; width: parent.width; height: root.agent.open ? self.preferred-height : min(self.preferred-height, line.preferred-height * 3); text: root.agent.report; color: Theme.ink; font-size: Theme.body-size; wrap: word-wrap; overflow: elide; }
+        }
+        if root.agent.open && root.agent.facts + root.agent.more != "" : Text { text: root.agent.facts + (root.agent.facts != "" && root.agent.more != "" ? ", " : "") + root.agent.more; color: Paint.ink-2; font-size: 12px; overflow: elide; }
+        if root.boxed : Rectangle { height: 2px; }
+        if root.boxed : MessageBox { agent: root.agent; typing <=> root.typing; }
+        if root.agent.open && !root.agent.can-send && !root.asking : Text { text: "Nubi cannot type into this terminal"; color: Paint.ink-2; font-size: 12px; overflow: elide; }
+        // A request has this button already.
+        if root.agent.requests.length == 0 && (root.agent.open || root.asking) : Rectangle { height: 34px;
+            NotchButton { x: 0px; y: 2px; text: "Open terminal"; primary: root.asking; clicked => { NotchData.terminal(root.agent.key); } }
+        }
+    }
+}
+
+export component AgentsWindow inherits Window {
+    title: "Agents"; icon: @image-url("../assets/32x32.png");
+    preferred-width: 440px; preferred-height: 640px; min-width: 340px; min-height: 240px; // Fits beside a terminal.
+    background: Paint.page; default-font-family: Theme.font; default-font-size: 13px;
+    always-on-top: WatchData.on-top;
+    private property <bool> some: WatchData.rows.length + WatchData.requests.length > 0;
+    // One blink a second. Off when animations are off, and when nobody waits.
+    Timer { interval: 500ms; running: WatchData.asking && !Theme.reduced; triggered => { WatchData.lit = !WatchData.lit; } }
+    private property <bool> steady: !WatchData.asking || Theme.reduced;
+    changed steady => { WatchData.lit = true; }
+
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        head := Rectangle { x: 0px; y: 0px; width: parent.width; height: 52px;
+            Text { x: 20px; y: 0px; width: parent.width - 72px; height: 100%; vertical-alignment: center; overflow: elide; text: WatchData.summary; color: Theme.ink; font-family: Theme.semibold; font-size: 16px; font-weight: 600; accessible-live-region: polite; }
+            Round { x: parent.width - 44px; y: 10px; glyph: WatchData.on-top ? "pinned" : "pin"; ink: WatchData.on-top ? Theme.ink : Paint.ink-2; over: Paint.touch; checkable: true; checked: WatchData.on-top;
+                label: "Keep this window on top"; clicked => { WatchData.keep-on-top(!WatchData.on-top); } }
+        }
+        if !root.some : VerticalLayout { width: min(320px, parent.width - 40px); alignment: center; spacing: 8px; // A short measure for two sentences.
+            Text { text: "No agents are running"; font-size: 15px; font-weight: 600; color: Theme.ink; horizontal-alignment: center; }
+            Text { text: "Start Claude Code or Codex in a terminal and it shows up here. If it does not, connect it in Settings."; wrap: word-wrap; color: Paint.ink-2; horizontal-alignment: center; }
+            Rectangle { height: 8px; }
+            HorizontalLayout { alignment: center; NotchButton { text: "Open Settings"; clicked => { WatchData.open-settings(); } } }
+        }
+        over := TouchArea { x: 0px; y: head.height; width: parent.width; height: parent.height - self.y; visible: root.some;
+            changed has-hover => { WatchData.listing = self.has-hover; }
+            Flickable { width: 100%; height: 100%; content-width: self.width; content-height: max(self.height, items.preferred-height);
+                // The words keep a readable measure in a wide window.
+                items := VerticalLayout { width: min(parent.width, 720px); x: (parent.width - self.width) / 2; alignment: start; padding-bottom: 12px;
+                    if NotchData.request-error != "" : Rectangle { height: problem.preferred-height + 12px; problem := Text { x: 20px; y: 0px; width: parent.width - 40px; height: self.preferred-height; text: NotchData.request-error; color: Theme.notch-bad; font-size: 12px; wrap: word-wrap; accessible-live-region: polite; } }
+                    for request in WatchData.requests : Rectangle { height: card.height + 26px; background: request.missed ? transparent : Theme.warn.with-alpha(Theme.high-contrast ? 0 : 0.13);
+                        card := RequestCard { x: 10px; y: 13px; width: parent.width - 20px; request: request; framed: false; }
+                    }
+                    for row in WatchData.rows : Terminal { agent: row; }
+                }
+            }
+        }
+    }
+}

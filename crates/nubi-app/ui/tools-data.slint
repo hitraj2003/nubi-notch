@@ -1,0 +1,126 @@
+// `index` is the entry's place in the whole history, which a search does not change.
+export struct ClipboardRow { label: string, pinned: bool, image: image, has-image: bool, index: int, time: string }
+// `percent` below zero means the reading has no bar.
+// Memory and drives: `note` is what `value` is out of.
+export struct MonitorRow { label: string, value: string, percent: float, note: string }
+// `kind` is the short file type on a drawn page, for files without a picture of their own.
+export struct ShelfRow { name: string, detail: string, path: string, kind: string, folder: bool, picture: image, has-picture: bool }
+export struct ToolColor { hex: string, swatch: color }
+
+export global ToolsData {
+    // The open tool, 0 to 9.
+    in-out property <int> selected;
+    // The command line, which opens when something is typed. `command-answer` says what Enter does, `command-verb` names it;
+    // without a verb the answer is a problem.
+    in-out property <string> command;
+    in-out property <string> command-answer;
+    in-out property <string> command-verb;
+    callback command-edited(string);
+    callback command-run();
+    // Text typed while no field had focus; the view's main field takes it.
+    in-out property <string> typed;
+    in-out property <bool> typed-number;
+    callback type-key(string) -> bool;
+    in-out property <bool> visible;
+    in-out property <bool> editing;
+    in-out property <string> error;
+    in-out property <[ClipboardRow]> clipboard;
+    callback visibility-changed();
+    // The row that was just copied, for a short "Copied" mark.
+    in-out property <string> copied;
+    callback copy-text(string, string);
+    in-out property <string> clipboard-query;
+    in-out property <int> clipboard-total;
+    callback clipboard-search();
+    callback clipboard-received();
+    // Refreshes "12 sec ago" while the cards are on screen.
+    callback clipboard-times();
+    callback clipboard-copy(int);
+    callback clipboard-pin(int);
+    callback clipboard-clear();
+    in-out property <string> expression;
+    in-out property <string> result;
+    in-out property <bool> calculation-error;
+    callback calculate(string);
+    callback calculator-key(string);
+    // A number after one more key: digits, ".", "-" (sign) or "delete".
+    // Keeps what belongs to a number.
+    pure callback number-text(string) -> string;
+    in-out property <int> convert-kind;
+    in-out property <int> convert-from: 1;
+    in-out property <int> convert-to: 4;
+    in-out property <int> convert-held;
+    in-out property <string> convert-value: "1";
+    pure callback convert(string, string, string) -> string;
+    // The clock time that many minutes from now, as Windows writes it. The second value changes every
+    // few seconds, so a time on screen stays right.
+    pure callback time-after(float, int) -> string;
+    in-out property <int> now;
+    in-out property <int> clock-mode;
+    in-out property <string> timer-minutes: "5";
+    in-out property <string> work-minutes: "25";
+    in-out property <string> break-minutes: "5";
+    in-out property <string> clock-text: "00:00";
+    in-out property <string> clock-phase: "Timer";
+    in-out property <bool> clock-running;
+    in-out property <bool> clock-active;
+    // Stopped part way: Start continues, and the minutes cannot change.
+    in-out property <bool> clock-paused;
+    // Progress of the clock on screen; `clock-progress` belongs to the folded notch.
+    in-out property <float> clock-mode-progress;
+    in-out property <string> compact-clock;
+    // The running clock on the board; its mode can differ from the one last opened.
+    // Minutes left on the clock on screen, for the dial.
+    in-out property <float> clock-left;
+    in-out property <string> clock-live;
+    in-out property <int> clock-live-mode;
+    in-out property <float> clock-progress;
+    callback clock-command(string);
+    in-out property <bool> awake-active;
+    in-out property <string> awake-text: "Off";
+    // Time left; empty while off or without an end.
+    in-out property <string> awake-left;
+    // Seconds last chosen, so the active choice lights up.
+    in-out property <int> awake-choice;
+    // Minutes set on the dial, and minutes left.
+    in-out property <int> awake-minutes: 60;
+    in-out property <float> awake-dial;
+    callback awake-start(int);
+    // Setting: stay awake while an agent works. `agents-working` follows the sessions.
+    in-out property <bool> awake-agents;
+    in-out property <bool> agents-working;
+    callback awake-agents-set(bool);
+    in-out property <string> lock-minutes: "10";
+    in-out property <string> lock-text: "Off";
+    in-out property <bool> lock-active;
+    in-out property <float> lock-dial;
+    callback lock-start(bool);
+    in-out property <string> note-text;
+    in-out property <string> note-status: "Saved";
+    callback note-edit(string);
+    callback note-save();
+    // The Note was picked with a click: its caret is wanted, and the keyboard with it.
+    in-out property <bool> note-write;
+    pure callback has-keyboard() -> bool;
+    in-out property <bool> picking;
+    in-out property <bool> has-color;
+    in-out property <string> color-hex;
+    in-out property <string> color-rgb;
+    in-out property <string> color-hsl;
+    in-out property <color> color-swatch;
+    in-out property <[ToolColor]> colors;
+    callback pick-color();
+    callback color-received();
+    callback color-select(int);
+    callback color-copy(int);
+    in-out property <[MonitorRow]> monitor-rows;
+    // The last readings in percent, newest last.
+    in-out property <[float]> cpu-history;
+    in-out property <[float]> memory-history;
+    callback monitor-received();
+    in-out property <[ShelfRow]> shelf-rows;
+    in-out property <bool> shelf-dragging;
+    callback shelf-add(string);
+    callback shelf-pictures-received();
+    callback shelf-action(int, string);
+}

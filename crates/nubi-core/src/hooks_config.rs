@@ -43,6 +43,16 @@ const CLAUDE_EVENTS: &[EventSpec] = &[
         timeout: Some(10),
     },
     EventSpec {
+        name: "PostToolUseFailure",
+        matcher: Some("*"),
+        timeout: Some(10),
+    },
+    EventSpec {
+        name: "StopFailure",
+        matcher: None,
+        timeout: Some(10),
+    },
+    EventSpec {
         name: "Notification",
         matcher: None,
         timeout: Some(10),
@@ -156,6 +166,40 @@ pub fn install_shim() -> std::io::Result<PathBuf> {
     install_shim_from(&std::env::current_exe()?, dst)
 }
 
+/// Claude hooks written by an older Nubi lack the newer events. Writes ours again, and only then.
+/// Codex is left alone: it asks the user to trust every changed hook.
+fn refresh_claude_events() {
+    let (Some(path), Some(shim)) = (claude_settings_path(), shim_path()) else {
+        return;
+    };
+    let Ok(mut root) = read_json(&path) else {
+        return;
+    };
+    if renew_events(&mut root, &command_for(&shim, "claude")) {
+        if let Err(e) = write_atomic(&path, &root) {
+            eprintln!("[nubi] hook refresh failed: {e}");
+        }
+    }
+}
+
+/// Only the events. The status line may be the user's own by now.
+fn renew_events(root: &mut Value, command: &str) -> bool {
+    if !has_ours(root) || !lacks_events(root) {
+        return false;
+    }
+    strip(root);
+    add(root, CLAUDE_EVENTS, command, None);
+    true
+}
+
+fn lacks_events(root: &Value) -> bool {
+    CLAUDE_EVENTS.iter().any(|event| {
+        !root["hooks"][event.name].as_array().is_some_and(|groups| {
+            groups.iter().any(|group| group["hooks"].as_array().is_some_and(|list| list.iter().any(is_ours)))
+        })
+    })
+}
+
 /// Refresh the stable helper after an app update, so installed hooks run the new build.
 /// Does nothing unless hooks are enabled for a provider and the copy is out of date.
 pub fn refresh_shim() {
@@ -178,6 +222,7 @@ pub fn refresh_shim() {
             eprintln!("[nubi] shim refresh failed: {e}");
         }
     }
+    refresh_claude_events();
 }
 
 fn install_shim_from(app_exe: &Path, dst: PathBuf) -> std::io::Result<PathBuf> {
@@ -531,6 +576,22 @@ mod tests {
         );
         strip(&mut root);
         assert!(root.get("hooks").is_none());
+    }
+
+    #[test]
+    fn older_claude_hooks_get_the_new_events_once() {
+        let ours = "\"C:/x/nubi-hook.exe\" --hook claude";
+        let mut root = json!({ "statusLine": { "command": "mine" }, "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "other.exe" } ] } ] } });
+        let untouched = root.clone();
+        assert!(!renew_events(&mut root, ours), "hooks are off");
+        assert_eq!(root, untouched);
+        add(&mut root, &CLAUDE_EVENTS[..3], ours, None);
+        assert!(renew_events(&mut root, ours));
+        assert!(!renew_events(&mut root, ours));
+        assert_eq!(root["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(root["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert!(root["hooks"]["PostToolUseFailure"].is_array());
+        assert_eq!(root["statusLine"], untouched["statusLine"]);
     }
 
     #[test]

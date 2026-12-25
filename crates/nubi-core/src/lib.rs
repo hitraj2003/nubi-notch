@@ -4,6 +4,8 @@ pub mod desktime;
 pub mod hook_client;
 pub mod hooks_config;
 #[cfg(feature = "services")]
+pub mod forecast;
+#[cfg(feature = "services")]
 pub mod host;
 pub mod isolation;
 #[cfg(feature = "services")]
@@ -23,3 +25,5 @@ pub mod state;
 #[cfg(feature = "services")]
 pub mod usage;
 pub mod winutil;
+#[cfg(feature = "services")]
+pub mod work;

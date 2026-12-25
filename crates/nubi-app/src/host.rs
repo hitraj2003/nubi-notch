@@ -16,6 +16,8 @@ pub enum UiEvent {
     LauncherReady(Result<String, String>),
     Alert(Alert),
     OverlayAlert(Alert),
+    /// Shows a session in the notch, by key.
+    OpenSession(String),
     Update,
 }
 
@@ -91,11 +93,7 @@ impl NativeHost {
             }
             let title = format!(
                 "{} · {}",
-                if alert.provider == "codex" {
-                    "Codex"
-                } else {
-                    "Claude"
-                },
+                alert_source(&alert.provider),
                 alert.title
             );
             // Installer supplies the production AUMID. Development never registers one.
@@ -110,6 +108,14 @@ impl NativeHost {
             };
             let _ = self.post(event);
         }
+    }
+}
+
+pub(crate) fn alert_source(provider: &str) -> &'static str {
+    match provider {
+        "codex" => "Codex",
+        "nubi" => "Nubi",
+        _ => "Claude",
     }
 }
 
@@ -152,6 +158,7 @@ impl Host for NativeHost {
                 if !windows.is_empty() {
                     with(self, |state| {
                         state.claude_live_ms = now_ms();
+                        state.pace.note("claude", &windows, now_ms());
                         state.usage.insert(
                             "claude".into(),
                             nubi_core::state::Usage {
@@ -177,30 +184,13 @@ impl Host for NativeHost {
             nubi_core::winutil::pids_focused(message.window, &message.pids),
         );
         let (alert, wanted) = with(self, |state| {
-            (
-                state.on_event(message),
-                state.settings.wants(&message.provider),
-            )
+            let alert = state.on_event(message);
+            let wanted = state.settings.wants(&message.provider)
+                && (state.settings.warn_stuck || alert.as_ref().is_none_or(|alert| alert.kind != "stuck"));
+            (alert, wanted)
         });
         let key = format!("{}:{}", message.provider, message.session_id);
-        with(self, |state| {
-            if let Some(target) = state
-                .sessions
-                .get(&key)
-                .and_then(|session| session.action_target.clone())
-            {
-                for session in state
-                    .sessions
-                    .values_mut()
-                    .filter(|session| session.key != key)
-                {
-                    if session.action_target.as_ref() == Some(&target) {
-                        session.action_target = None;
-                        session.compact_queued = false;
-                    }
-                }
-            }
-        });
+        with(self, |state| state.take_tasks(&key));
         if let (Some(alert), true) = (alert, wanted) {
             if terminal {
                 with(self, |state| state.push_alert(alert));

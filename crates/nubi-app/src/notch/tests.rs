@@ -17,12 +17,12 @@ slint::slint! {
         default-font-family: "Segoe UI Variable Text";
         for weight[index] in [400, 500, 600] : Text {
             x: 12px; y: (8 + index * 28) * 1px; height: 24px;
-            text: "Waiting   Sessions   Usage   DeskTime   Refresh";
+            text: "Controls   Sessions   Usage   DeskTime   Refresh";
             font-size: 12px; font-weight: weight;
             color: root.dark ? #fff : #1d1b17;
         }
         Text { x: 12px; y: 94px; height: 24px; text: "42%  68%  12:34  1h 24m  00:11";
-            font-family: "Geist"; font-size: 16px; font-weight: 500;
+            font-family: "Nubi Figures"; font-size: 16px; font-weight: 500;
             color: root.dark ? #fff : #1d1b17; }
         Text { x: 12px; y: 120px; height: 20px; text: "cargo test --offline   C:/Fig/projects/G";
             font-family: "JetBrains Mono"; font-size: 12px;
@@ -295,7 +295,9 @@ fn inline_notifications_fit_every_edge_and_keep_requests_actionable() {
         let (view, shape) = notch.borrow_mut().view(&ui);
         assert_eq!(view, 2);
         let (width, height) = if side { (shape[1], shape[0]) } else { (shape[0], shape[1]) };
-        assert!((80. ..200.).contains(&width));
+        // One line on wide edges, title over body on narrow ones.
+        assert!((80. ..240.).contains(&width));
+        assert!(if side { width < 200. } else { height == 40. });
         draw(&mut motion, (view, shape));
         capture(&window, &ui, &format!("inline-short-{name}"), 1., side);
 
@@ -311,7 +313,7 @@ fn inline_notifications_fit_every_edge_and_keep_requests_actionable() {
 
         notch.borrow_mut().hovering = true;
         notch.borrow_mut().clicked = true;
-        for tab in 0..4 {
+        for tab in 1..4 {
             ui.set_tab(tab);
             let (view, shape) = notch.borrow_mut().view(&ui);
             assert_eq!(view, 3);
@@ -325,7 +327,7 @@ fn inline_notifications_fit_every_edge_and_keep_requests_actionable() {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let id = host.add_pending(&message, tx, 60_000);
         notch.borrow_mut().update(&ui);
-        assert_eq!(ui.get_tab(), 0);
+        assert_eq!(ui.get_tab(), 1);
         let request = ui.global::<NotchData>().get_requests().row_data(0).unwrap();
         assert!(request.question);
         assert_eq!(request.options.row_count(), 2);
@@ -369,7 +371,7 @@ fn stage4_questions_advance_once_and_send_original_hook_payload_on_every_edge() 
             notch.borrow_mut().update(&ui);
             let data = ui.global::<NotchData>();
             let key: slint::SharedString = id.to_string().into();
-            assert_eq!(ui.get_tab(), 0);
+            assert_eq!(ui.get_tab(), 1);
             assert_eq!(notch.borrow_mut().view(&ui).0, 3);
             data.invoke_choose(key.clone(), -1);
             data.invoke_choose(key.clone(), 99);
@@ -453,10 +455,10 @@ fn stage4_custom_answers_match_source_set_and_enter_semantics() {
             data.get_requests().row_data(0).unwrap().custom,
             "  你好 🦀  "
         );
+        ui.set_tab(2);
+        ui.invoke_tab_selected(2);
         ui.set_tab(1);
         ui.invoke_tab_selected(1);
-        ui.set_tab(0);
-        ui.invoke_tab_selected(0);
         // Enter must reapply the current input, even if the last edit callback had older text.
         data.invoke_submit_custom(key, "  日本語 🦀  ".into());
         let reply = rx.try_recv().unwrap();
@@ -555,7 +557,7 @@ fn stage4_question_terminal_hold_deadline_and_missed_lifecycle() {
     notch.borrow_mut().update(&ui);
     assert!(data.get_requests().row_data(0).unwrap().remaining < before.remaining);
     data.invoke_terminal(format!("{}:{}", message.provider, message.session_id).into());
-    assert_eq!(data.get_request_error(), "Terminal window not found");
+    assert_eq!(data.get_request_error(), "Nubi cannot see the window of this terminal");
     assert!(
         rx.try_recv().is_err(),
         "Open terminal does not answer or discard drafts"
@@ -596,7 +598,7 @@ fn stage4_question_terminal_hold_deadline_and_missed_lifecycle() {
     assert_eq!(missed.title, "Question waiting in terminal");
     assert!(rx.try_recv().is_err());
     data.invoke_terminal("".into());
-    assert_eq!(data.get_request_error(), "Terminal window not found");
+    assert_eq!(data.get_request_error(), "Nubi cannot see the window of this terminal");
     assert_eq!(data.get_missed_count(), 1);
     with(&host, |state| {
         state.on_event(&HookMsg {
@@ -622,7 +624,7 @@ fn stage4_question_pointer_and_keyboard_survive_step_and_card_removal() {
     ui.set_along(620.);
     ui.set_depth(440.);
     ui.set_open_height(440.);
-    ui.set_tab(0);
+    ui.set_tab(1);
     ui.show().unwrap();
     window.set_size(slint::PhysicalSize::new(720, 700));
     with(&host, |state| {
@@ -649,7 +651,9 @@ fn stage4_question_pointer_and_keyboard_survive_step_and_card_removal() {
         }
     };
     settle();
-    let position = slint::LogicalPosition::new(140., 216.);
+    let (at, wide, high) = crate::ui_test::tab_to(&ui, "Rust. ");
+    ui.invoke_focus_requests();
+    let position = slint::LogicalPosition::new(at.x + wide / 2., at.y + high / 2.);
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed {
         position,
@@ -696,17 +700,27 @@ fn stage4_question_pointer_and_keyboard_survive_step_and_card_removal() {
     ui.hide().unwrap();
 }
 
+// One test per edge: each draws about a thousand pictures, and tests run at the same time.
 #[test]
-fn stage4_question_tab_activation_and_scroll_on_every_edge() {
+fn stage4_question_tab_activation_and_scroll_top() {
+    question_tabs_and_scroll(0);
+}
+#[test]
+fn stage4_question_tab_activation_and_scroll_bottom() {
+    question_tabs_and_scroll(1);
+}
+#[test]
+fn stage4_question_tab_activation_and_scroll_left() {
+    question_tabs_and_scroll(2);
+}
+#[test]
+fn stage4_question_tab_activation_and_scroll_right() {
+    question_tabs_and_scroll(3);
+}
+fn question_tabs_and_scroll(edge: i32) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
-    for (edge, dark, scale) in (0..4).flat_map(|edge| {
-        [false, true].into_iter().flat_map(move |dark| {
-            [1., 1.25, 1.5, 1.75]
-                .into_iter()
-                .map(move |scale| (edge, dark, scale))
-        })
-    }) {
+    for (dark, scale) in [false, true].into_iter().flat_map(|dark| [1., 1.25, 1.5, 1.75].map(move |scale| (dark, scale))) {
         let (host, _events) = NativeHost::from_settings(Settings {
             edge: ["top", "bottom", "left", "right"][edge as usize].into(),
             notch_theme: if dark { "dark" } else { "light" }.into(),
@@ -723,7 +737,7 @@ fn stage4_question_tab_activation_and_scroll_on_every_edge() {
         ui.set_along(if edge >= 2 { 440. } else { 620. });
         ui.set_depth(if edge >= 2 { 360. } else { 440. });
         ui.set_open_height(440.);
-        ui.set_tab(0);
+        ui.set_tab(1);
         ui.show().unwrap();
         window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
@@ -758,6 +772,13 @@ fn stage4_question_tab_activation_and_scroll_on_every_edge() {
             window.dispatch_event(WindowEvent::KeyReleased { text });
             settle();
         };
+        ui.invoke_land(false); // The clicks below come long after the request.
+        settle();
+        crate::ui_test::tab_to(&ui, "Choice 11. A long description that wraps on narrow question cards and exercises variable option heights.");
+        let last = crate::ui_test::track(&ui);
+        ui.invoke_focus_requests();
+        // Tab brought it into view. Back to the top, so that only the wheel can do it below.
+        window.dispatch_event(WindowEvent::PointerScrolled { position: last(), delta_x: 0., delta_y: 10_000. });
         settle();
         assert!(ui.get_requests_content_height() > ui.get_open_height());
         let viewport_top = if edge >= 2 {
@@ -766,8 +787,7 @@ fn stage4_question_tab_activation_and_scroll_on_every_edge() {
             260.
         } else {
             0.
-        } + 52.;
-        let viewport_bottom = viewport_top + 372.;
+        } + if edge == 1 { 16. } else { 52. }; // The header is at the bottom of a bottom notch.
         let viewport_x = if edge == 2 {
             180.
         } else if edge == 3 {
@@ -785,11 +805,7 @@ fn stage4_question_tab_activation_and_scroll_on_every_edge() {
             delta_y: -10_000.,
         });
         settle();
-        // At the lower scroll limit the last option is just above the input/footer.
-        let position = slint::LogicalPosition::new(
-            viewport_x,
-            viewport_bottom - 120. - if edge >= 2 { 36. } else { 0. },
-        );
+        let position = last();
         for selected in [true, false] {
             window.dispatch_event(WindowEvent::PointerMoved { position });
             window.dispatch_event(WindowEvent::PointerPressed {
@@ -888,12 +904,12 @@ fn stage4_question_tab_activation_and_scroll_on_every_edge() {
         key(slint::platform::Key::Tab.into());
         key(slint::platform::Key::Tab.into());
         key("\n".into());
-        assert_eq!(data.get_request_error(), "Terminal window not found");
+        assert_eq!(data.get_request_error(), "Nubi cannot see the window of this terminal");
         assert_eq!(
             with(&host, |state| state.sessions["claude:permission-takeover"]
                 .action_error
                 .clone()),
-            Some("Terminal window not found".into())
+            Some("Nubi cannot see the window of this terminal".into())
         );
         assert!(rx.try_recv().is_err());
         window.dispatch_event(WindowEvent::KeyPressed {
@@ -1005,7 +1021,7 @@ fn stage4_permissions_open_without_hover_and_reply_on_every_edge() {
                     let id = host.add_pending(&message, tx, 60_000);
                     notch.borrow_mut().update(&ui);
                     assert!(!notch.borrow().hovering);
-                    assert_eq!(ui.get_tab(), 0, "{edge}, fold={fold}, {provider}");
+                    assert_eq!(ui.get_tab(), 1, "{edge}, fold={fold}, {provider}");
                     assert_eq!(notch.borrow_mut().view(&ui).0, 3, "{edge}, fold={fold}");
                     let data = ui.global::<NotchData>();
                     assert_eq!(data.get_pending_count(), 1);
@@ -1194,16 +1210,32 @@ fn tabs_and_toolbar_deliver_the_first_click() {
     let geometry = Rc::new(Cell::new((0f32, 0f32)));
     let received = geometry.clone();
     ui.on_tab_geometry(move |x, width| received.set((x, width)));
-    let terminals = Rc::new(RefCell::new(Vec::new()));
-    let received = terminals.clone();
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let received = opened.clone();
     ui.global::<NotchData>()
-        .on_terminal(move |key| received.borrow_mut().push(key.to_string()));
+        .on_open_session(move |key| received.borrow_mut().push(key.to_string()));
+    // One agent is on show; the other one is a name in the line above it.
     ui.global::<NotchData>()
-        .set_sessions(model(vec![NotchSession {
-            key: "fixture".into(),
-            name: "Fixture session".into(),
-            ..Default::default()
-        }]));
+        .set_sessions(model(vec![
+            NotchSession {
+                key: "other".into(),
+                name: "Other".into(),
+                state: "Working".into(),
+                ..Default::default()
+            },
+            NotchSession {
+                key: "fixture".into(),
+                name: "Fixture session".into(),
+                state: "Working".into(),
+                ..Default::default()
+            },
+        ]));
+    ui.global::<NotchData>().set_detail(crate::NotchDetail {
+        key: "other".into(),
+        name: "Other".into(),
+        state: "Working".into(),
+        ..Default::default()
+    });
     for scale in [1., 1.25, 1.5, 1.75] {
         window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
@@ -1241,14 +1273,16 @@ fn tabs_and_toolbar_deliver_the_first_click() {
             };
             let y = match edge {
                 0 => 0.,
-                1 => 460.,
+                1 => 656., // At the bottom of a notch that grows upward.
                 _ => 310.,
             };
             // Icon tabs widen only while selected (the label shows), so measure each
             // tab's strip position from the geometry the UI reports instead of fixed offsets.
-            let mut lefts = [0f32; 4];
+            let mut lefts = [0f32; 4]; // By tab; there is no tab 0.
             let mut selected_widths = [0f32; 4];
-            for tab in 0..4 {
+            ui.set_tab(4); // So that every tab below becomes the selected one.
+            slint::platform::update_timers_and_animations();
+            for tab in 1..4 {
                 ui.set_tab(tab);
                 slint::platform::update_timers_and_animations();
                 let _ = ui.window().take_snapshot();
@@ -1269,10 +1303,11 @@ fn tabs_and_toolbar_deliver_the_first_click() {
             ui.set_tab(1);
             slint::platform::update_timers_and_animations();
             let _ = ui.window().take_snapshot();
-            for (tab, current) in [(2, 1), (0, 2), (3, 0), (1, 3)] {
-                // The Usage tab narrows the top notch to 360px, so the strip moves.
-                let shift = if side { 0. } else { (620. - ui.get_open_width()) / 2. };
-                click(x + shift + icon_x(tab, current), y + 28.);
+            for (tab, current) in [(2, 1), (3, 2), (1, 3)] {
+                // The strip stands in the middle of a top or bottom notch.
+                let strip = lefts[1] + selected_widths[current as usize] + (1..4).filter(|tab| *tab != current as usize).map(|tab| if tab < 3 { unselected(tab) } else { 36. }).sum::<f32>() + 2. * 6.;
+                let left = if side { x } else { (720. - strip) / 2. };
+                click(left + icon_x(tab, current), y + 28.);
                 slint::platform::update_timers_and_animations();
                 let _ = ui.window().take_snapshot();
                 assert_eq!(
@@ -1282,27 +1317,31 @@ fn tabs_and_toolbar_deliver_the_first_click() {
                 );
             }
             let before = actions.get();
-            click(x + if side { 299. } else { 550. }, y + 28.);
+            click(if side { x + 299. } else { (720. + ui.get_open_width()) / 2. - 58. }, y + 28.);
             assert_eq!(
                 actions.get(),
                 before + 1,
                 "toolbar first click: edge {edge}, DPI {scale}"
             );
             let before = panels.get();
-            click(x + if side { 325. } else { 582. }, y + 28.);
+            click(if side { x + 325. } else { (720. + ui.get_open_width()) / 2. - 26. }, y + 28.);
             assert_eq!(
                 panels.get(),
                 before + 1,
                 "panel button first click: edge {edge}, DPI {scale}"
             );
-            let before = terminals.borrow().len();
-            click(x + 50., y + 72.);
+            ui.global::<NotchData>().set_requests(model(vec![]));
+            let _ = ui.window().take_snapshot();
+            let before = opened.borrow().len();
+            let (at, width, height) = crate::ui_test::tab_to(&ui, "Fixture session, Working");
+            ui.invoke_focus_requests();
+            click(at.x + width / 2., at.y + height / 2.);
             assert_eq!(
-                terminals.borrow().len(),
+                opened.borrow().len(),
                 before + 1,
                 "session first click: edge {edge}, DPI {scale}"
             );
-            assert_eq!(terminals.borrow().last().unwrap(), "fixture");
+            assert_eq!(opened.borrow().last().unwrap(), "fixture");
         }
     }
     ui.hide().unwrap();
@@ -1318,7 +1357,7 @@ fn request_controls_deliver_the_first_click() {
     ui.set_along(620.);
     ui.set_depth(440.);
     ui.set_open_height(440.);
-    ui.set_tab(0);
+    ui.set_tab(1);
     ui.show().unwrap();
     window.set_size(slint::PhysicalSize::new(720, 700));
     let click = |x, y| {
@@ -1349,7 +1388,13 @@ fn request_controls_deliver_the_first_click() {
     let mut pixels = vec![PremultipliedRgbaColor::default(); 720 * 700];
     window.request_redraw();
     window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 720); });
-    click(173., 52. + ui.get_requests_content_height() - 28.);
+    let center = |label: &str| {
+        let (at, wide, high) = crate::ui_test::tab_to(&ui, label);
+        ui.invoke_focus_requests();
+        (at.x + wide / 2., at.y + high / 2.)
+    };
+    let (x, y) = center("Deny");
+    click(x, y);
     assert_eq!(*decision.borrow(), "fixture:deny");
     let choice = Rc::new(Cell::new(-1));
     let received = choice.clone();
@@ -1369,8 +1414,8 @@ fn request_controls_deliver_the_first_click() {
             height: 280.,
             ..Default::default()
         }]));
-    ui.invoke_focus_requests();
-    click(140., 140.);
+    let (x, y) = center("Rust. ");
+    click(x, y);
     assert_eq!(choice.get(), 0);
     ui.hide().unwrap();
 }
@@ -1384,8 +1429,8 @@ fn compact_request_badges_render_at_four_scales() {
     ui.show().unwrap();
     for (edge, side) in [(0, false), (2, true)] {
         ui.set_edge(edge);
-        ui.set_along(if side { 122. } else { 145. });
-        ui.set_depth(if side { 46. } else { 44. });
+        ui.set_along(if side { 114. } else { 120. });
+        ui.set_depth(if side { 34. } else { 30. });
         for count in [1, 12] {
             ui.global::<NotchData>().set_pending_count(count);
             for percent in [100, 125, 150, 175] {
@@ -1553,7 +1598,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let id = host.add_pending(&message, tx, 600000);
     notch.borrow_mut().update(&ui);
-    assert_eq!(ui.get_tab(), 0);
+    assert_eq!(ui.get_tab(), 1);
     assert_eq!(notch.borrow_mut().view(&ui).0, 3);
     ui.global::<NotchData>()
         .invoke_hold(id.to_string().into(), true);
@@ -1608,10 +1653,10 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
         .invoke_choose(qid.to_string().into(), 0);
     ui.global::<NotchData>()
         .invoke_custom(qid.to_string().into(), "  Unicode ✓  ".into());
+    ui.set_tab(2);
+    ui.invoke_tab_selected(2);
     ui.set_tab(1);
     ui.invoke_tab_selected(1);
-    ui.set_tab(0);
-    ui.invoke_tab_selected(0);
     notch.borrow_mut().update(&ui);
     assert_eq!(
         ui.global::<NotchData>()
@@ -1632,7 +1677,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
     assert_eq!(reply["Which language?"], "日本語");
     assert_eq!(reply["Which checks?"], "Build, Unicode ✓");
     // Real keyboard events exercise tab focus and confirmation trapping.
-    ui.set_tab(0);
+    ui.set_tab(1);
     ui.invoke_focus_requests();
     window.dispatch_event(WindowEvent::KeyPressed {
         text: slint::platform::Key::Tab.into(),
@@ -1643,8 +1688,8 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
     window.dispatch_event(WindowEvent::KeyPressed {
         text: slint::platform::Key::RightArrow.into(),
     });
-    // Controls is first in the strip, so Right from it lands on Waiting.
-    assert_eq!(ui.get_tab(), 0);
+    // Controls is first in the strip; Tools follows it when Music is absent.
+    assert_eq!(ui.get_tab(), 6);
     window.dispatch_event(WindowEvent::KeyPressed {
         text: slint::platform::Key::End.into(),
     });
@@ -1665,7 +1710,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
         text: slint::platform::Key::Escape.into(),
     });
     assert!(ui.get_menu_key().is_empty());
-    ui.set_tab(0);
+    ui.set_tab(1);
     let (tx, _rx) = tokio::sync::oneshot::channel();
     let missed = host.add_pending(&message, tx, 600000);
     host.remove_pending(missed, true);
@@ -1763,9 +1808,9 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
                     }
                     if view == 1 {
                         values = if ui.get_edge() >= 2 {
-                            [122., 46., 18., 8.]
+                            [114., 34., 12., 6.]
                         } else {
-                            [145., 44., 16., 8.]
+                            [120., 30., 12., 6.]
                         };
                     }
                     ui.set_view_mode(view);
@@ -1800,7 +1845,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
                 let (tx, _rx) = tokio::sync::oneshot::channel();
                 let id = host.add_pending(&message, tx, 600000);
                 notch.borrow_mut().update(&ui);
-                ui.set_tab(0);
+                ui.set_tab(1);
                 let (_, values) = notch.borrow_mut().view(&ui);
                 ui.set_view_mode(3);
                 ui.set_opened(true);
@@ -1832,7 +1877,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
             let (tx, _rx) = tokio::sync::oneshot::channel();
             let id = host.add_pending(&msg, tx, 600000);
             notch.borrow_mut().update(&ui);
-            ui.set_tab(0);
+            ui.set_tab(1);
             let (_, values) = notch.borrow_mut().view(&ui);
             ui.set_view_mode(3);
             ui.set_opened(true);
@@ -1965,6 +2010,15 @@ fn source_fixture_typography_and_dimensions() {
             .collect(),
     );
     ui.global::<NotchData>().set_session_count(3);
+    // The first agent is on show, with nothing to tell yet; the others are names above it.
+    let first = notch.borrow().sessions.row_data(0).unwrap();
+    ui.global::<NotchData>().set_detail(crate::NotchDetail {
+        key: first.key,
+        name: first.name,
+        provider: first.provider,
+        state: "Working".into(),
+        ..Default::default()
+    });
     ui.global::<NotchData>().set_desk_visible(true);
     ui.on_tab_geometry(|x, width| println!("source selected tab x={x} width={width}"));
     ui.set_ready(true);
@@ -1983,9 +2037,10 @@ fn source_fixture_typography_and_dimensions() {
                 (700. * scale) as u32,
             ));
             for (name, mode, tab, height) in [
-                ("closed", 1, 1, 44.),
-                ("sessions", 3, 1, 188.),
-                ("usage", 3, 2, 180.),
+                ("closed", 1, 1, 30.),
+                // Header 68, names 2 + 34 + 10, then the agent: head 28, its closed box 0, buttons 32, 12 between them.
+                ("sessions", 3, 1, 198.),
+                ("usage", 3, 2, 0.), // As high as its words and graph.
             ] {
                 ui.set_view_mode(mode);
                 ui.set_tab(tab);
@@ -1995,8 +2050,11 @@ fn source_fixture_typography_and_dimensions() {
                 let (actual_mode, dimensions) = notch.borrow_mut().view(&ui);
                 assert_eq!(actual_mode, mode);
                 if tab == 2 {
-                    // Measured caption bounds include DPI snapping and theme baseline adjustments.
-                    assert!((dimensions[1] - height).abs() <= 2.);
+                    // The answer may wrap, so the height is that of the content: all of it, and no empty space.
+                    let content = f64::from(ui.get_usage_content_height());
+                    let said = || ui.global::<NotchData>().get_providers().iter().map(|provider| provider.story).collect::<Vec<_>>();
+                    assert!((dimensions[1] - 68. - content).abs() <= 1., "usage is {} high for {content}: {:?}", dimensions[1], said());
+                    assert!((280. ..=420.).contains(&dimensions[1]), "answer, graph and week: {} high: {:?}", dimensions[1], said());
                 } else {
                     assert_eq!(dimensions[1], height);
                 }
@@ -2016,18 +2074,15 @@ fn source_fixture_typography_and_dimensions() {
                     ui.get_along(),
                     ui.get_depth()
                 );
-                assert_eq!(
-                    ui.get_compact_width(),
-                    145.,
-                    "two source percentages must match DOM offsetWidth"
-                );
+                // Each of the two numbers rounds up to the pixels of its scale.
+                assert!((ui.get_compact_width() - 121.).abs() <= 2., "two source percentages are {} wide", ui.get_compact_width());
             }
             // A third digit must grow the closed notch; fixed provider slots hid this.
             let providers = ui.global::<NotchData>().get_providers();
             let mut first = providers.row_data(0).unwrap();
             first.text = "100%".into();
             providers.set_row_data(0, first.clone());
-            assert_eq!(ui.get_compact_width(), 151.);
+            assert!(ui.get_compact_width() > 123.);
             first.text = "32%".into();
             providers.set_row_data(0, first);
             let provider_model = notch.borrow().providers.clone();
@@ -2036,15 +2091,15 @@ fn source_fixture_typography_and_dimensions() {
             ui.set_view_mode(1);
             let single_width = ui.get_compact_width();
             assert!(
-                (65. ..100.).contains(&single_width),
+                (50. ..100.).contains(&single_width),
                 "one provider should fit its own content: {single_width}px"
             );
             ui.set_along(single_width);
-            ui.set_depth(44.);
+            ui.set_depth(30.);
             capture(&window, &ui, &format!("single-{theme}-{percent}"), scale, false);
             provider_model.push(second);
             ui.window().take_snapshot().unwrap();
-            assert_eq!(ui.get_compact_width(), 145.);
+            assert!((ui.get_compact_width() - 121.).abs() <= 2.);
             // Use the same populated source fixture for narrow side-edge rows.
             for edge in [2, 3] {
                 ui.set_edge(edge);
@@ -2056,8 +2111,8 @@ fn source_fixture_typography_and_dimensions() {
                     (860. * scale) as u32,
                 ));
                 let (_, dimensions) = notch.borrow_mut().view(&ui);
-                assert_eq!(dimensions[0], 188.);
-                assert_eq!(dimensions[1], 360.);
+                assert_eq!(dimensions[0], 198.);
+                assert_eq!(dimensions[1], 380.); // One width for all tabs on a side edge.
                 ui.set_along(dimensions[0] as f32);
                 ui.set_depth(dimensions[1] as f32);
                 ui.set_corner(dimensions[2] as f32);
@@ -2080,7 +2135,6 @@ fn source_fixture_typography_and_dimensions() {
                         row.state = "Working".into();
                         sessions.set_row_data(index, row);
                     }
-                    ui.set_equalizer_phase(0.25);
                     capture(&window, &ui, "source-dark-side2-working-100", scale, true);
                     for (index, row) in originals.into_iter().enumerate() {
                         sessions.set_row_data(index, row);
@@ -2174,13 +2228,19 @@ fn content_sized_surfaces_grow_and_shrink_without_reserved_rows() {
 
     data.set_desk_title("DeskTime".into());
     data.set_desk_message("Log in to continue.".into());
+    // The message exists after a layout pass.
+    let settle = || { let _ = ui.window().take_snapshot(); };
+    settle();
     let short_desk = ui.get_desk_empty_height();
     assert!(short_desk < 190.);
     data.set_desk_message("A long explanation that needs multiple lines. ".repeat(20).into());
+    settle();
     assert!(ui.get_desk_empty_height() > short_desk);
     data.set_desk_loading(true);
+    settle();
     let loading = ui.get_desk_empty_height();
     data.set_desk_message("".into());
+    settle();
     assert_eq!(ui.get_desk_empty_height(), loading, "hidden message must take no space");
 
     ui.set_menu_key("test-session".into());
@@ -2216,14 +2276,14 @@ fn music_hover_circle_fits_measured_pane() {
     ui.set_open_height(height + 68.);
     ui.set_along(ui.get_open_width());
     ui.set_depth(height + 68.);
-    let position = slint::LogicalPosition::new(360., 154.);
+    let position = slint::LogicalPosition::new(436., 166.);
     window.dispatch_event(WindowEvent::PointerMoved { position });
     let mut pixels = vec![PremultipliedRgbaColor::default(); 720 * 700];
     window.request_redraw();
     window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 720); });
-    // Full 40px transport circle: matching top/bottom interior, then background below.
-    assert_eq!(pixels[137 * 720 + 360].red, pixels[170 * 720 + 360].red);
-    assert!(pixels[170 * 720 + 360].red > pixels[176 * 720 + 360].red);
+    // Full 48px play circle (x 412 to 460, y 142 to 190): matching top/bottom interior, then background below.
+    assert_eq!(pixels[145 * 720 + 436].red, pixels[186 * 720 + 436].red);
+    assert!(pixels[186 * 720 + 436].red > pixels[192 * 720 + 436].red);
     ui.hide().unwrap();
 }
 
@@ -2290,7 +2350,7 @@ fn custom_editor_wraps_caps_and_submits_multiline_without_stale_text() {
     ui.set_ready(true);
     ui.set_opened(true);
     ui.set_view_mode(3);
-    ui.set_tab(0);
+    ui.set_tab(1);
     ui.set_along(620.);
     ui.set_depth(440.);
     ui.set_open_height(440.);
@@ -2362,7 +2422,7 @@ fn custom_editor_wraps_caps_and_submits_multiline_without_stale_text() {
 }
 
 #[test]
-fn request_shortcuts_only_run_in_open_waiting_pane_without_native_focus_calls() {
+fn request_shortcuts_only_run_over_the_open_session_list_without_native_focus_calls() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
     let (host, _events) = NativeHost::from_settings(Settings::default());
@@ -2388,10 +2448,10 @@ fn request_shortcuts_only_run_in_open_waiting_pane_without_native_focus_calls() 
         window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         window.dispatch_event(WindowEvent::KeyReleased { text });
     };
-    ui.set_tab(1);
+    ui.set_tab(2);
     key("1".into());
     assert!(rx.try_recv().is_err());
-    ui.set_tab(0);
+    ui.set_tab(1);
     ui.set_view_mode(1);
     key("1".into());
     assert!(rx.try_recv().is_err());

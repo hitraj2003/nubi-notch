@@ -2,8 +2,10 @@
 //! Ported from `docs/mockups/controls-tab.html` (CSS grid, 8 columns, `row dense`).
 use serde::{Deserialize, Serialize};
 
-/// Grid columns. Cells are 62 px with 14 px gaps, so 8 columns fill the 596 px open notch.
+/// Grid columns a layout is saved in. The open notch wraps the ones in use.
 pub const COLS: u8 = 8;
+/// Columns shown on a side edge.
+const FOLD: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Size {
@@ -11,6 +13,8 @@ pub enum Size {
     S11,
     #[serde(rename = "2x1")]
     S21,
+    #[serde(rename = "3x1")]
+    S31,
     #[serde(rename = "1x2")]
     S12,
     #[serde(rename = "2x2")]
@@ -27,6 +31,7 @@ impl Size {
         match self {
             Size::S11 => (1, 1),
             Size::S21 => (2, 1),
+            Size::S31 => (3, 1),
             Size::S12 => (1, 2),
             Size::S22 => (2, 2),
             Size::S41 => (4, 1),
@@ -48,23 +53,23 @@ pub struct Tile {
 
 use Size::*;
 pub const CATALOG: &[Tile] = &[
-    Tile { id: "wifi", name: "Wi-Fi", icon: "wifi", section: "Connectivity", sizes: &[S11, S21], toggle: true },
-    Tile { id: "bt", name: "Bluetooth", icon: "bt", section: "Connectivity", sizes: &[S11, S21], toggle: true },
+    Tile { id: "wifi", name: "Wi-Fi", icon: "wifi", section: "Connectivity", sizes: &[S11, S21, S31], toggle: true },
+    Tile { id: "bt", name: "Bluetooth", icon: "bt", section: "Connectivity", sizes: &[S11, S21, S31], toggle: true },
     Tile { id: "air", name: "Airplane mode", icon: "air", section: "Connectivity", sizes: &[S11, S21], toggle: true },
     Tile { id: "hot", name: "Hotspot", icon: "hot", section: "Connectivity", sizes: &[S11, S21], toggle: true },
     Tile { id: "bri", name: "Brightness", icon: "sun", section: "Display", sizes: &[S12, S22, S21, S41, S11], toggle: false },
     Tile { id: "vol", name: "Volume", icon: "vol", section: "Sound", sizes: &[S12, S22, S21, S41, S11], toggle: false },
-    Tile { id: "focus", name: "Focus", icon: "focus", section: "Focus", sizes: &[S21, S11], toggle: true },
+    Tile { id: "focus", name: "Do not disturb", icon: "focus", section: "Focus", sizes: &[S21, S11], toggle: true },
     Tile { id: "night", name: "Night light", icon: "night", section: "Display", sizes: &[S11, S21], toggle: true },
     Tile { id: "saver", name: "Energy saver", icon: "saver", section: "Power", sizes: &[S11, S21], toggle: true },
-    Tile { id: "project", name: "Project", icon: "project", section: "Display", sizes: &[S11, S21], toggle: true },
+    Tile { id: "project", name: "Second screen", icon: "project", section: "Display", sizes: &[S11, S21], toggle: true },
     Tile { id: "share", name: "Nearby sharing", icon: "share", section: "Connectivity", sizes: &[S11, S21], toggle: true },
     Tile { id: "settings", name: "Settings", icon: "gear", section: "Windows", sizes: &[S11, S21], toggle: true },
     // One-tap actions.
-    Tile { id: "lock", name: "Lock", icon: "lock", section: "Windows", sizes: &[S11, S21], toggle: true },
-    Tile { id: "sleep", name: "Sleep", icon: "sleep", section: "Windows", sizes: &[S11, S21], toggle: true },
+    Tile { id: "lock", name: "Lock PC", icon: "lock", section: "Windows", sizes: &[S11, S21], toggle: true },
+    Tile { id: "sleep", name: "Sleep PC", icon: "sleep", section: "Windows", sizes: &[S11, S21], toggle: true },
     Tile { id: "shot", name: "Screenshot", icon: "shot", section: "Capture", sizes: &[S11, S21], toggle: true },
-    Tile { id: "record", name: "Screen record", icon: "record", section: "Capture", sizes: &[S11, S21], toggle: true },
+    Tile { id: "record", name: "Record screen", icon: "record", section: "Capture", sizes: &[S11, S21], toggle: true },
     Tile { id: "camera", name: "Camera", icon: "camera", section: "Capture", sizes: &[S11, S21], toggle: true },
     Tile { id: "calc", name: "Calculator", icon: "calc", section: "Apps", sizes: &[S11, S21], toggle: true },
     Tile { id: "timer", name: "Timer", icon: "timer", section: "Apps", sizes: &[S11, S21], toggle: true },
@@ -75,12 +80,11 @@ pub const CATALOG: &[Tile] = &[
     Tile { id: "dark", name: "Dark mode", icon: "dark", section: "Display", sizes: &[S11, S21], toggle: true },
     Tile { id: "rotate", name: "Rotation lock", icon: "rotate", section: "Display", sizes: &[S11, S21], toggle: true },
     Tile { id: "filter", name: "Color filter", icon: "filter", section: "Accessibility", sizes: &[S11, S21], toggle: true },
-    Tile { id: "micmute", name: "Mic mute", icon: "mic", section: "Sound", sizes: &[S11, S21], toggle: true },
+    Tile { id: "micmute", name: "Mute mic", icon: "mic", section: "Sound", sizes: &[S11, S21], toggle: true },
     Tile { id: "mono", name: "Mono audio", icon: "mono", section: "Sound", sizes: &[S11, S21], toggle: true },
     Tile { id: "awake", name: "Keep awake", icon: "awake", section: "Power", sizes: &[S11, S21], toggle: true },
     Tile { id: "output", name: "Sound output", icon: "airplay", section: "Sound", sizes: &[S21, S11, S41], toggle: false },
-    Tile { id: "batt", name: "Batteries", icon: "batt", section: "Devices", sizes: &[S41, S22, S21, S11], toggle: false },
-    Tile { id: "launch", name: "Quick launch", icon: "grid", section: "Apps", sizes: &[S41, S22, S21], toggle: false },
+    Tile { id: "batt", name: "Battery", icon: "batt", section: "Devices", sizes: &[S21, S11, S22, S41], toggle: false },
 ];
 
 pub fn tile(id: &str) -> Option<&'static Tile> {
@@ -107,15 +111,20 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        let items = [
-            ("wifi", S11), ("bt", S11), ("air", S11), ("hot", S11), ("bri", S12), ("vol", S12), ("focus", S21), ("night", S11), ("saver", S11),
-            ("share", S11), ("project", S11), ("settings", S11), ("output", S21), ("batt", S41), ("launch", S41),
-        ];
-        Self {
-            items: items.iter().map(|&(id, size)| Item { id: id.into(), size, at: None }).collect(),
-            slots: Default::default(),
-        }
+        Self::starter(true)
     }
+}
+
+/// Grid height in rows.
+pub fn rows(cells: &[Cell]) -> i32 {
+    cells.iter().map(|cell| i32::from(cell.row) + i32::from(cell.h)).max().unwrap_or(0)
+}
+
+/// First used column and how many columns the tiles span.
+pub fn columns(cells: &[Cell]) -> (i32, i32) {
+    let first = cells.iter().map(|cell| cell.col).min().unwrap_or(0);
+    let end = cells.iter().map(|cell| cell.col + cell.w).max().unwrap_or(0);
+    (i32::from(first), i32::from(end - first))
 }
 
 /// Placed rectangle in cells.
@@ -134,6 +143,16 @@ impl Grid {
         (row..row + u16::from(h)).all(|r| {
             self.0.get(usize::from(r)).is_none_or(|line| line[usize::from(col)..usize::from(col + w)].iter().all(|used| !used))
         })
+    }
+    /// The first free cell in reading order within `cols` columns, now taken.
+    fn fit(&mut self, cols: u8, w: u8, h: u8) -> Cell {
+        let cell = (0u16..)
+            .flat_map(|row| (0..=cols - w).map(move |col| (col, row)))
+            .find(|&(col, row)| self.free(col, row, w, h))
+            .map(|(col, row)| Cell { col, row, w, h })
+            .unwrap_or(Cell { col: 0, row: 0, w, h });
+        self.take(cell);
+        cell
     }
     fn take(&mut self, cell: Cell) {
         let end = usize::from(cell.row) + usize::from(cell.h);
@@ -161,20 +180,48 @@ impl Layout {
         }
         for (index, item) in self.items.iter().enumerate().filter(|(_, item)| item.at.is_none()) {
             let (w, h) = item.size.dims();
-            let cell = (0u16..)
-                .flat_map(|row| (0..=COLS - w).map(move |col| (col, row)))
-                .find(|&(col, row)| grid.free(col, row, w, h))
-                .map(|(col, row)| Cell { col, row, w, h })
-                .unwrap_or(Cell { col: 0, row: 0, w, h });
-            grid.take(cell);
-            cells[index] = cell;
+            cells[index] = grid.fit(COLS, w, h);
         }
         cells
     }
 
-    /// Grid height in rows.
-    pub fn rows(&self) -> u16 {
-        self.pack().iter().map(|cell| cell.row + u16::from(cell.h)).max().unwrap_or(0)
+    /// What a new user sees: no gaps in the 8 columns of the top edge or the 4 of a side edge.
+    pub fn starter(battery: bool) -> Self {
+        // Connections, the levels as large sliders, then what is reached for most, one tap each.
+        // It fills 8 columns and the 4 of a side edge without a gap (see the test).
+        let first: &[(&str, Size)] = if battery {
+            &[("wifi", S21), ("bt", S21), ("vol", S22), ("bri", S22), ("batt", S21), ("output", S21), ("night", S11), ("focus", S11)]
+        } else {
+            // Windows can seldom dim the screen of a desktop PC.
+            &[("wifi", S21), ("bt", S21), ("vol", S22), ("night", S21), ("output", S21), ("clip", S21), ("focus", S21), ("project", S11), ("record", S11)]
+        };
+        let last = [("dark", S11), ("micmute", S11), ("shot", S11), ("awake", S11), ("settings", S11), ("lock", S11)];
+        Self {
+            items: first.iter().chain(&last).map(|&(id, size)| Item { id: id.into(), size, at: None }).collect(),
+            slots: Default::default(),
+        }
+    }
+
+    /// The packed tiles in reading order, refilled into the 4 columns of a side edge.
+    pub fn fold(packed: &[Cell]) -> Vec<Cell> {
+        let mut order: Vec<usize> = (0..packed.len()).collect();
+        order.sort_by_key(|&index| (packed[index].row, packed[index].col));
+        let mut grid = Grid(Vec::new());
+        let mut cells = packed.to_vec();
+        for index in order {
+            // Two of the three-cell tiles share a line there.
+            let w = if packed[index].w == 3 { 2 } else { packed[index].w };
+            cells[index] = grid.fit(FOLD, w, packed[index].h);
+        }
+        cells
+    }
+
+    /// The first row at or below `row` that no tile reaches across: there the grid can open for a list.
+    pub fn seam(cells: &[Cell], mut row: i32) -> i32 {
+        while let Some(end) = cells.iter().map(|cell| (i32::from(cell.row), i32::from(cell.row) + i32::from(cell.h))).filter(|(from, to)| *from < row && row < *to).map(|(_, to)| to).max() {
+            row = end;
+        }
+        row
     }
 
     fn index(&self, id: &str) -> Option<usize> {
@@ -286,12 +333,13 @@ fn path() -> std::path::PathBuf {
     nubi_core::settings::data_dir().join("controls.json")
 }
 
-pub fn load() -> Layout {
+/// The saved layout, or the first one for a PC with or without a battery.
+pub fn load(battery: bool) -> Layout {
     std::fs::read_to_string(path())
         .ok()
         .and_then(|text| serde_json::from_str::<Layout>(&text).ok())
         .map(Layout::sanitize)
-        .unwrap_or_default()
+        .unwrap_or_else(|| Layout::starter(battery))
 }
 
 pub fn save(layout: &Layout) -> Result<(), String> {
@@ -321,32 +369,85 @@ mod tests {
                 assert!(!overlap, "{a:?} overlaps {b:?}");
             }
         }
-        assert_eq!(at(&layout, "wifi"), Cell { col: 0, row: 0, w: 1, h: 1 });
-        assert_eq!(at(&layout, "hot"), Cell { col: 3, row: 0, w: 1, h: 1 });
-        assert_eq!(at(&layout, "bri"), Cell { col: 4, row: 0, w: 1, h: 2 });
+        assert_eq!(at(&layout, "wifi"), Cell { col: 0, row: 0, w: 2, h: 1 });
+        assert_eq!(at(&layout, "vol"), Cell { col: 4, row: 0, w: 2, h: 2 });
+        assert_eq!(at(&layout, "lock"), Cell { col: 7, row: 2, w: 1, h: 1 });
+    }
+
+    #[test]
+    fn a_list_opens_between_rows_and_never_through_a_tile() {
+        let cell = |col, row, w, h| Cell { col, row, w, h };
+        assert_eq!(Layout::seam(&[cell(0, 0, 1, 1), cell(1, 0, 1, 1)], 1), 1);
+        assert_eq!(Layout::seam(&[cell(0, 0, 1, 1), cell(1, 0, 1, 2), cell(2, 1, 1, 2)], 1), 3, "two tall tiles, one after the other");
+    }
+
+    #[test]
+    fn the_first_layout_has_no_gaps_on_any_edge() {
+        for battery in [true, false] {
+            let packed = Layout::starter(battery).pack();
+            for (cells, width) in [(packed.clone(), i32::from(COLS)), (Layout::fold(&packed), i32::from(FOLD))] {
+                let used: i32 = cells.iter().map(|cell| i32::from(cell.w) * i32::from(cell.h)).sum();
+                assert_eq!(columns(&cells), (0, width));
+                assert_eq!(used, width * rows(&cells), "battery {battery}, {width} columns");
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_layout_loses_only_quick_launch() {
+        let json = r#"{"items":[{"id":"wifi","size":"1x1","at":[2,1]},{"id":"launch","size":"4x1","at":[0,3]},{"id":"batt","size":"4x1"},{"id":"vol","size":"1x2","at":[5,0]}]}"#;
+        let layout = serde_json::from_str::<Layout>(json).unwrap().sanitize();
+        let item = |id: &str, size, at| Item { id: id.into(), size, at };
+        assert_eq!(layout.items, [item("wifi", S11, Some((2, 1))), item("batt", S41, None), item("vol", S12, Some((5, 0)))]);
+        assert!(tile("launch").is_none(), "it is not in the gallery either");
+    }
+
+    #[test]
+    fn the_notch_wraps_the_columns_in_use() {
+        let item = |id: &str, size, at| Item { id: id.into(), size, at };
+        let mut layout = Layout { items: vec![item("wifi", S11, Some((2, 0))), item("output", S21, Some((3, 1)))], slots: Default::default() };
+        assert_eq!(columns(&layout.pack()), (2, 3));
+        layout.items.clear();
+        assert_eq!(columns(&layout.pack()), (0, 0));
+    }
+
+    #[test]
+    fn fold_keeps_every_tile_in_four_columns_without_overlap() {
+        let mut layout = Layout::default();
+        layout.place("batt", 4, 0);
+        let packed = layout.pack();
+        let cells = Layout::fold(&packed);
+        for (i, a) in cells.iter().enumerate() {
+            assert_eq!((a.w, a.h), (if packed[i].w == 3 { 2 } else { packed[i].w }, packed[i].h));
+            assert!(a.col + a.w <= FOLD);
+            for b in &cells[i + 1..] {
+                let overlap = a.col < b.col + b.w && b.col < a.col + a.w && a.row < b.row + u16::from(b.h) && b.row < a.row + u16::from(a.h);
+                assert!(!overlap, "{a:?} overlaps {b:?}");
+            }
+        }
     }
 
     #[test]
     fn place_fixes_item_and_frees_overlapped_fixed_items() {
         let mut layout = Layout::default();
         layout.place("night", 0, 3);
-        layout.place("saver", 0, 3);
-        assert_eq!(layout.items[0].id, "saver");
+        layout.place("dark", 0, 3);
+        assert_eq!(layout.items[0].id, "dark");
         assert_eq!(layout.items.iter().find(|item| item.id == "night").unwrap().at, None);
-        assert_eq!(at(&layout, "saver"), Cell { col: 0, row: 3, w: 1, h: 1 });
+        assert_eq!(at(&layout, "dark"), Cell { col: 0, row: 3, w: 1, h: 1 });
         layout.place("batt", 7, 5);
-        assert_eq!(at(&layout, "batt").col, 4, "clamped so it stays inside the grid");
+        assert_eq!(at(&layout, "batt").col, 6, "clamped so it stays inside the grid");
     }
 
     #[test]
     fn resize_only_allows_catalog_sizes_and_cycles() {
         let mut layout = Layout::default();
-        layout.resize("night", S42);
-        assert_eq!(at(&layout, "night").w, 1);
-        layout.cycle("night");
-        assert_eq!(at(&layout, "night").w, 2);
-        layout.cycle("night");
-        assert_eq!(at(&layout, "night").w, 1);
+        layout.resize("dark", S42);
+        assert_eq!(at(&layout, "dark").w, 1);
+        layout.cycle("dark");
+        assert_eq!(at(&layout, "dark").w, 2);
+        layout.cycle("dark");
+        assert_eq!(at(&layout, "dark").w, 1);
         assert_eq!(Layout::nearest("vol", 2.2, 0.9), Some(S21));
         assert_eq!(Layout::nearest("vol", 3.6, 1.4), Some(S41));
     }

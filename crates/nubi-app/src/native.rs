@@ -54,6 +54,7 @@ unsafe extern "system" {
     fn SetWindowPos(window: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32)
         -> i32;
     fn GetWindowRect(window: Hwnd, rect: *mut Rect) -> i32;
+    fn GetUpdateRect(window: Hwnd, rect: *mut Rect, erase: i32) -> i32;
     fn GetCursorPos(point: *mut Point) -> i32;
     fn MonitorFromWindow(window: Hwnd, flags: u32) -> *mut c_void;
     fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
@@ -125,6 +126,11 @@ unsafe extern "system" fn panel_pointer_procedure(
         unsafe {
             DefSubclassProc(window, 0x0200, wparam & 0xffff, lparam);
         }
+    }
+    // Windows lost a part of the picture. Slint presents only what changed since its last frame, so
+    // the rest would stay see-through: ask for a whole frame. Slint's own redraws have no update region.
+    if message == 0x000f && unsafe { GetUpdateRect(window, std::ptr::null_mut(), 0) } != 0 {
+        i_slint_renderer_software::repaint_all();
     }
     if message == 0x0082 {
         unsafe {
@@ -258,12 +264,13 @@ impl NativeWindow {
         Ok(native)
     }
 
-    pub fn pointer_inside(&self) -> Option<bool> {
+    /// Whether the pointer is over the shape, and where it is on the screen.
+    pub fn pointer(&self) -> Option<(bool, (i32, i32))> {
         let mut cursor = Point::default();
         if unsafe { GetCursorPos(&mut cursor) } == 0 {
             return None;
         }
-        Some(contains_screen(self.window, cursor.x, cursor.y))
+        Some((contains_screen(self.window, cursor.x, cursor.y), (cursor.x, cursor.y)))
     }
 
     pub fn focused(&self) -> bool {
@@ -331,7 +338,7 @@ impl NativeWindow {
         }
         let down =
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) } < 0;
-        if !self.dragged && f64::from(point.x - start.0).hypot(f64::from(point.y - start.1)) >= 5. {
+        if down && !self.dragged && f64::from(point.x - start.0).hypot(f64::from(point.y - start.1)) >= 5. {
             self.dragged = true;
         }
         if !down {

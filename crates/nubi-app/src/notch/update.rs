@@ -1,4 +1,4 @@
-//! Update offers share the Waiting pane, after permission and question prompts.
+//! Update offers hang under the closed notch, and never open it.
 use super::*;
 use crate::{updater, NotchUpdate};
 
@@ -50,6 +50,10 @@ impl Notch {
 
     pub(crate) fn update_notice(&mut self, ui: &NotchWindow) {
         let data = ui.global::<NotchData>();
+        let version = updater::waiting_version(&self.host).unwrap_or_default();
+        if data.get_update_version() != version.as_str() {
+            data.set_update_version(version.into());
+        }
         let Some(notice) = updater::get_update_notice(self.host.clone()) else {
             if self.update_id.take().is_some() {
                 data.set_update(NotchUpdate::default());
@@ -66,11 +70,9 @@ impl Notch {
             self.update_id = Some(notice.id);
             self.update_shown = None;
             data.set_update_submitting(false);
-            // Select the request pane without changing native or keyboard focus.
-            ui.set_tab(0);
         }
         let shown = !fresh && ui.window().is_visible() && ui.get_update_card_shown();
-        // A card covered by higher-priority prompts must not expire unseen.
+        // A card behind an open notch or an alert must not expire unseen.
         let visible = ui.window().is_visible() && ui.get_update_card_visible();
         let held = ui.get_update_card_held() || (!visible && notice.expires_ms != 0);
         if held != notice.held {

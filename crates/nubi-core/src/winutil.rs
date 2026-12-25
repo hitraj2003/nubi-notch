@@ -348,6 +348,38 @@ pub fn fullscreen_active() -> bool {
 }
 
 /// QUNS_QUIET_TIME. Focus Assist has no public API; this is the nearest documented signal.
+/// Milliseconds since the last key press or mouse move, in any program.
+pub fn input_idle_ms() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut info) } == 0 {
+        return 0;
+    }
+    // Both count 32 bits and wrap together.
+    u64::from(unsafe { GetTickCount() }.wrapping_sub(info.dwTime))
+}
+
+/// The lock screen is up.
+pub fn session_locked() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+    };
+    let mut data: *mut u16 = std::ptr::null_mut();
+    let mut size = 0;
+    unsafe {
+        if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut data, &mut size) == 0 || data.is_null() {
+            return false;
+        }
+        let info = data.cast::<WTSINFOEXW>();
+        let locked = size as usize >= std::mem::size_of::<WTSINFOEXW>()
+            && (*info).Level == 1
+            && (*info).Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
+        WTSFreeMemory(data.cast());
+        locked
+    }
+}
+
 pub fn quiet_time_active() -> bool {
     notification_state() == 6
 }

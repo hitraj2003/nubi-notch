@@ -383,6 +383,14 @@ pub fn get_update_notice(app: AppHandle) -> Option<Notice> {
     with(&app, |i| i.notice.clone())
 }
 
+/// The version that waits to be installed. It stays after its notice was put off.
+pub(crate) fn waiting_version(app: &AppHandle) -> Option<String> {
+    with(app, |i| {
+        let offered = i.notice.as_ref().map(|notice| notice.version.clone());
+        offered.or_else(|| i.candidate.as_ref().map(|update| update.version.clone()))
+    })
+}
+
 pub fn update_notice_ready(app: AppHandle, id: u64) {
     with(&app, |i| {
         if let Some(n) = i

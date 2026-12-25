@@ -29,9 +29,14 @@ pub struct Session {
     pub name: String,
     #[serde(skip)]
     pub name_checked_ms: u64,
+    /// The name is its title, not the first words of the request.
+    #[serde(skip)]
+    pub titled: bool,
     /// "idle" | "working" | "waiting" | "done" | "stale"
     pub state: String,
     pub attention: bool,
+    /// What the agent is doing, asking, or last said, in one line. Empty until known.
+    pub activity: String,
     pub last_event: String,
     pub last_event_ms: u64,
     pub subagents: i32,
@@ -42,10 +47,27 @@ pub struct Session {
     pub window: u64,
     #[serde(skip)]
     pub action_target: Option<crate::session_actions::Target>,
+    /// A Claude background session: it runs without a terminal window.
+    #[serde(skip)]
+    pub job: Option<String>,
     pub compact_queued: bool,
     pub action_error: Option<String>,
     #[serde(skip)]
     pub transcript_path: Option<String>,
+    pub turn: crate::work::Turn,
+    pub done: Option<crate::work::Done>,
+    /// Why it looks stuck. Empty when it does not.
+    pub stuck: String,
+    /// It looks stuck only because nothing arrives: any event ends that.
+    #[serde(skip)]
+    pub silent: bool,
+    pub queue: Vec<crate::work::Task>,
+    /// Text typed into the terminal, until the agent starts on it.
+    #[serde(skip)]
+    pub sending: Option<(String, u64)>,
+    /// The queue waits for "Send next".
+    #[serde(skip)]
+    pub held: bool,
 }
 
 pub struct Pending {
@@ -60,6 +82,8 @@ pub struct Pending {
     pub tool_input: Option<Value>,
     pub created_ms: u64,
     pub expires_ms: u64,
+    /// Rules that "Always allow" would save.
+    pub always: Vec<Value>,
     /// The pointer is over the card: the countdown is paused.
     pub held: bool,
     pub tx: Option<oneshot::Sender<Reply>>,
@@ -82,7 +106,7 @@ pub struct Missed {
 pub struct Alert {
     pub ts: u64,
     pub provider: String,
-    /// "done" | "permission" | "idle" | "info"
+    /// "done" | "permission" | "question" | "idle" | "info" | "stuck" | "stopped"
     pub kind: String,
     pub title: String,
     pub body: String,
@@ -125,6 +149,10 @@ pub struct Inner {
     pub next_id: u64,
     pub pipe_error: Option<String>,
     pub hooks: HashMap<String, bool>,
+    pub pace: crate::forecast::Pace,
+    pub(crate) carry: Option<crate::work::Carry>,
+    /// What happened while the person was away, until they have seen it.
+    pub away: Option<crate::work::Away>,
 }
 
 /// Title of a session, if it has one. Claude: last `custom-title` (from `/rename`) in the
@@ -169,6 +197,32 @@ fn session_name(provider: &str, session_id: &str, transcript: Option<&str>) -> O
     custom.or(ai)
 }
 
+/// The first words of a request, as a name. Empty for commands and other text no person wrote.
+fn first_words(text: &str) -> String {
+    if text.trim_start().starts_with(['/', '<', '!']) {
+        return String::new();
+    }
+    let line = headline(text);
+    if line.chars().count() <= 48 {
+        return line;
+    }
+    let cut: String = line.chars().take(48).collect();
+    format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(words, _)| words))
+}
+
+impl Session {
+    /// Re-reads the title: often until there is one, then now and then, as it can be renamed.
+    fn refresh_name(&mut self, now: u64) {
+        if now.saturating_sub(self.name_checked_ms) > if self.titled { 20_000 } else { 3_000 } {
+            self.name_checked_ms = now;
+            if let Some(name) = session_name(&self.provider, &self.session_id, self.transcript_path.as_deref()) {
+                self.name = name;
+                self.titled = true;
+            }
+        }
+    }
+}
+
 fn folder_of(cwd: &Option<String>) -> String {
     cwd.as_deref()
         .map(|c| c.trim_end_matches(['/', '\\']))
@@ -193,6 +247,7 @@ impl Inner {
                 | "PostToolUse"
                 | "PreModelRequest"
                 | "Stop"
+                | "StopFailure"
                 | "Interrupt"
         ) || (m.event == "Notification" && m.notification_type.as_deref() == Some("idle_prompt"))
         {
@@ -200,6 +255,7 @@ impl Inner {
             self.pending.retain(|_, p| p.session_key != key);
         }
         if m.event == "SessionEnd" {
+            self.leave_tasks(&key);
             self.sessions.remove(&key);
             return None;
         }
@@ -212,8 +268,11 @@ impl Inner {
             folder: String::new(),
             name: String::new(),
             name_checked_ms: 0,
+            titled: false,
+            job: None,
             state: "idle".into(),
             attention: false,
+            activity: String::new(),
             last_event: String::new(),
             last_event_ms: now,
             subagents: 0,
@@ -224,6 +283,13 @@ impl Inner {
             compact_queued: false,
             action_error: None,
             transcript_path: None,
+            turn: Default::default(),
+            done: None,
+            stuck: String::new(),
+            silent: false,
+            queue: vec![],
+            sending: None,
+            held: false,
         });
         if m.cwd.is_some() {
             s.cwd = m.cwd.clone();
@@ -234,8 +300,12 @@ impl Inner {
         }
         if !m.pids.is_empty() {
             s.pids = m.pids.clone();
-            if s.action_target.is_none() {
-                s.action_target = crate::session_actions::find_target(&s.provider, &m.pids);
+            // A session can go on in a new process.
+            if s.action_target.as_ref().is_none_or(|target| !m.pids.contains(&target.pid)) {
+                if let Some(target) = crate::session_actions::find_target(&s.provider, &m.pids) {
+                    s.action_target = Some(target);
+                    s.job = (s.provider == "claude").then(|| crate::session_actions::background_job(&s.session_id)).flatten();
+                }
             }
         }
         if m.transcript_path.is_some() {
@@ -243,14 +313,10 @@ impl Inner {
         }
         s.last_event = m.event.clone();
         s.last_event_ms = now;
-        // Re-read the title at most every 20 s (titles appear after the first prompt and can be renamed).
-        if now.saturating_sub(s.name_checked_ms) > 20_000 {
-            s.name_checked_ms = now;
-            if let Some(n) = session_name(&s.provider, &s.session_id, s.transcript_path.as_deref())
-            {
-                s.name = n;
-            }
+        if m.event == "UserPromptSubmit" && s.name.is_empty() {
+            s.name = first_words(m.message.as_deref().unwrap_or(""));
         }
+        s.refresh_name(now);
         let label = if s.name.is_empty() {
             s.folder.clone()
         } else {
@@ -265,6 +331,30 @@ impl Inner {
             session_key: Some(key.clone()),
             queued: false,
         };
+        let stuck = crate::work::follow(s, m, now);
+        match m.event.as_str() {
+            "UserPromptSubmit" => s.activity = "Thinking".into(),
+            "PreToolUse" if !crate::protocol::is_question(&m.provider, &m.event, m.tool_name.as_deref()) => {
+                s.activity = activity(m.tool_name.as_deref(), m.tool_input.as_ref());
+            }
+            "PermissionRequest" => {
+                s.activity = asks(m.tool_name.as_deref(), m.tool_input.as_ref());
+            }
+            "Interrupt" => s.activity = "Stopped by you".into(),
+            "Stop" => {
+                let message = m
+                    .message
+                    .clone()
+                    .or_else(|| last_message(&m.provider, s.transcript_path.as_deref()?))
+                    .unwrap_or_default();
+                s.activity = headline(&message);
+                if let Some(done) = &mut s.done {
+                    done.message = crate::protocol::shorten(&message);
+                }
+            }
+            "StopFailure" => s.activity = crate::work::failure(m.message.as_deref()),
+            _ => {}
+        }
         match m.event.as_str() {
             "SessionStart" => {
                 s.state = "idle".into();
@@ -282,12 +372,18 @@ impl Inner {
                     .and_then(|t| t["questions"][0]["question"].as_str())
                     .unwrap_or("Claude has a question")
                     .to_string();
+                s.activity = headline(&q);
                 Some(mk("question", "Question for you", format!("{label} · {q}")))
             }
             "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PreModelRequest" => {
                 s.state = "working".into();
                 s.attention = false;
-                None
+                stuck.map(|_| crate::work::stuck_alert(s, now))
+            }
+            "StopFailure" => {
+                s.state = "idle".into();
+                s.attention = true;
+                Some(mk("stopped", "Stopped early", s.activity.clone()))
             }
             "SubagentStart" => {
                 s.subagents += 1;
@@ -382,6 +478,7 @@ impl Inner {
                 tool_input: m.tool_input.clone(),
                 created_ms: now,
                 expires_ms: now + ttl_ms,
+                always: m.always.clone(),
                 held: false,
                 tx: Some(tx),
             },
@@ -405,6 +502,20 @@ impl Inner {
                 "working".into()
             };
             s.attention = false;
+            s.answered(
+                match (reply.decision.as_str(), p.kind.as_str()) {
+                    ("deny", _) => "You said no",
+                    (_, "question") => "You answered",
+                    _ => "You allowed it",
+                },
+                now_ms(),
+            );
+            // It no longer asks.
+            s.activity = match (reply.decision.as_str(), p.kind.as_str()) {
+                ("deny", _) => String::new(),
+                (_, "question") => "Thinking".into(),
+                _ => activity(p.tool_name.as_deref(), p.tool_input.as_ref()),
+            };
         }
         p.tx.ok_or("no waiter")?
             .send(reply)
@@ -415,7 +526,15 @@ impl Inner {
         let now = now_ms();
         self.sessions
             .retain(|_, s| now.saturating_sub(s.last_event_ms) < DROP_MS);
+        // A closed terminal says nothing. A background session goes on without its process.
+        let asking: Vec<_> = self.pending.values().map(|p| p.session_key.clone()).collect();
+        self.sessions
+            .retain(|key, s| s.job.is_some() || asking.contains(key) || s.action_target.as_ref().is_none_or(|target| target.alive()));
         for s in self.sessions.values_mut() {
+            // A title can come after the last event of a short session.
+            if !s.titled && now.saturating_sub(s.last_event_ms) < 5 * 60_000 {
+                s.refresh_name(now);
+            }
             if now.saturating_sub(s.last_event_ms) > STALE_MS && s.state != "waiting" {
                 s.state = "stale".into();
             }
@@ -454,6 +573,94 @@ impl Inner {
             "usage": self.usage.values().filter(|u| wants(&u.provider)).collect::<Vec<_>>(),
         })
     }
+}
+
+/// First line with words in it, without Markdown marks, short enough for one row.
+pub(crate) fn headline(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(|line| line.trim_start_matches(['#', '-', '*', '>', ' ']).replace("**", "").replace('`', ""))
+        .find(|line| line.chars().any(char::is_alphanumeric))
+        .unwrap_or_default();
+    let line = line.trim();
+    if line.chars().count() <= 160 {
+        return line.into();
+    }
+    line.chars().take(159).collect::<String>().trim_end().to_string() + "…"
+}
+
+/// A tool call in plain words: "Running cargo test", "Editing state.rs".
+fn activity(tool: Option<&str>, input: Option<&Value>) -> String {
+    let field = |keys: &[&str]| {
+        keys.iter().find_map(|key| input?.get(*key)?.as_str()).map(str::trim).filter(|text| !text.is_empty())
+    };
+    let file = || field(&["file_path", "notebook_path", "path"]).and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty()));
+    let tool = tool.unwrap_or("a tool");
+    let (verb, subject) = match tool {
+        "Bash" | "PowerShell" | "shell" | "exec_command" => {
+            // The agent's own description reads better than a long command.
+            if let Some(description) = field(&["description"]) {
+                return headline(description);
+            }
+            ("Running", field(&["command", "cmd"]))
+        }
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ("Editing", file()),
+        "apply_patch" => ("Editing files", None),
+        "Read" => ("Reading", file()),
+        "Grep" | "Glob" => ("Searching for", field(&["pattern"])),
+        "WebSearch" => ("Searching the web for", field(&["query"])),
+        "WebFetch" => ("Reading", field(&["url"])),
+        "Task" | "Agent" => ("Delegating:", field(&["description"])),
+        "TodoWrite" | "TaskCreate" | "TaskUpdate" => ("Planning", None),
+        _ => {
+            // MCP tools are named mcp__server__tool.
+            let name = tool.rsplit("__").next().unwrap_or(tool).replace(['_', '-'], " ");
+            return format!("Using {name}");
+        }
+    };
+    subject.map_or_else(|| verb.to_string(), |subject| headline(&format!("{verb} {subject}")))
+}
+
+/// What a permission request wants. Shows the command itself, never the agent's description of it:
+/// this is what the user is about to allow.
+fn asks(tool: Option<&str>, input: Option<&Value>) -> String {
+    let command = input.and_then(|input| input.get("command").or_else(|| input.get("cmd"))?.as_str());
+    if let Some(command) = command.filter(|command| !command.trim().is_empty()) {
+        return format!("Asks to run {}", headline(command));
+    }
+    let doing = activity(tool, input);
+    match doing.split_once(' ') {
+        Some(("Editing", rest)) => format!("Asks to edit {rest}"),
+        Some(("Reading", rest)) => format!("Asks to read {rest}"),
+        Some(("Using", rest)) => format!("Asks to use {rest}"),
+        Some(("Searching", rest)) => format!("Asks to search {rest}"),
+        _ => format!("Asks to use {}", tool.unwrap_or("a tool")),
+    }
+}
+
+/// The last thing the agent wrote, from the transcript tail. Best effort.
+fn last_message(provider: &str, path: &str) -> Option<String> {
+    const TAIL: u64 = 256 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    let tail = String::from_utf8_lossy(&bytes);
+    tail.lines().rev().find_map(|line| {
+        let value: Value = serde_json::from_str(line).ok()?;
+        let message = if provider == "codex" { &value["payload"] } else { &value["message"] };
+        if message["role"] != "assistant" {
+            return None;
+        }
+        message["content"]
+            .as_array()?
+            .iter()
+            .rev()
+            .filter_map(|part| part["text"].as_str())
+            .find(|text| !text.trim().is_empty())
+            .map(String::from)
+    })
 }
 
 /// Current context size from the transcript tail. Claude: last assistant usage.
@@ -505,6 +712,54 @@ mod tests {
             cwd: Some("C:\\work\\proj".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_session_says_what_its_agent_is_doing() {
+        let mut st = Inner::default();
+        let mut call = |tool: &str, input: Value| {
+            let mut m = msg("PreToolUse");
+            m.tool_name = Some(tool.into());
+            m.tool_input = Some(input);
+            st.on_event(&m);
+            st.sessions["claude:s1"].activity.clone()
+        };
+        assert_eq!(call("Edit", json!({"file_path": "C:\\work\\src\\state.rs"})), "Editing state.rs");
+        assert_eq!(call("Bash", json!({"command": "cargo test\nsecond line"})), "Running cargo test");
+        assert_eq!(call("Bash", json!({"command": "x", "description": "Run the tests"})), "Run the tests");
+        assert_eq!(call("mcp__github__create_issue", json!({})), "Using create issue");
+        assert_eq!(call("Read", Value::Null), "Reading");
+        let mut ask = msg("PermissionRequest");
+        ask.tool_name = Some("Bash".into());
+        ask.tool_input = Some(json!({"command": "rm -rf dist", "description": "Tidy up"}));
+        st.on_event(&ask);
+        assert_eq!(st.sessions["claude:s1"].activity, "Asks to run rm -rf dist");
+        ask.tool_name = Some("Write".into());
+        ask.tool_input = Some(json!({"file_path": "/a/b.txt"}));
+        st.on_event(&ask);
+        assert_eq!(st.sessions["claude:s1"].activity, "Asks to edit b.txt");
+        let mut stop = msg("Stop");
+        stop.message = Some("## Done\n\nAll **59** tests pass.".into());
+        st.on_event(&stop);
+        assert_eq!(st.sessions["claude:s1"].activity, "Done");
+        stop.message = Some("é".repeat(400));
+        st.on_event(&stop);
+        assert_eq!(st.sessions["claude:s1"].activity.chars().count(), 160);
+    }
+
+    #[test]
+    fn the_last_message_is_read_from_either_transcript() {
+        let path = std::env::temp_dir().join(format!("nubi-last-message-{}", std::process::id()));
+        std::fs::write(&path, concat!(
+            r#"{"message":{"role":"assistant","content":[{"type":"text","text":"Fixed the crash."}]}}"#, "\n",
+            r#"{"message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}"#, "\n",
+            r#"{"message":{"role":"user","content":"thanks"}}"#, "\n",
+        )).unwrap();
+        let claude = last_message("claude", path.to_str().unwrap());
+        std::fs::write(&path, r#"{"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Built it."}]}}"#).unwrap();
+        let codex = last_message("codex", path.to_str().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((claude.as_deref(), codex.as_deref()), (Some("Fixed the crash."), Some("Built it.")));
     }
 
     #[test]
@@ -667,5 +922,35 @@ mod tests {
                 }
             )
             .is_err());
+    }
+
+    #[test]
+    fn a_session_without_a_title_is_named_by_its_first_request() {
+        assert_eq!(first_words("Fix the login page"), "Fix the login page");
+        assert_eq!(first_words("Please make the header of every page a lot smaller than it is"), "Please make the header of every page a lot…");
+        assert_eq!(first_words("/clear"), "");
+        let mut st = Inner::default();
+        let mut ask = msg("UserPromptSubmit");
+        ask.message = Some("Fix the login page".into());
+        st.on_event(&ask);
+        ask.message = Some("yes".into());
+        st.on_event(&ask);
+        assert_eq!(st.sessions["claude:s1"].name, "Fix the login page");
+    }
+
+    #[test]
+    fn a_closed_terminal_leaves_the_list() {
+        let mut st = Inner::default();
+        st.on_event(&msg("UserPromptSubmit"));
+        st.sweep();
+        assert_eq!(st.sessions.len(), 1, "an unknown process is not a closed one");
+        let gone = crate::session_actions::Target { pid: 4, born: 1, provider: "claude".into() };
+        let session = st.sessions.get_mut("claude:s1").unwrap();
+        (session.action_target, session.job) = (Some(gone), Some("392b9bed".into()));
+        st.sweep();
+        assert_eq!(st.sessions.len(), 1, "a background session goes on");
+        st.sessions.get_mut("claude:s1").unwrap().job = None;
+        st.sweep();
+        assert!(st.sessions.is_empty());
     }
 }

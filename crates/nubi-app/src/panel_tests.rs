@@ -61,17 +61,20 @@ fn settings_dropdown_accepts_popup_click_and_keyboard_selection() {
     let window = windows.borrow()[0].clone();
     render(&window, 1., 1100, 760, None);
 
-    click(&window, 1000., 100.);
-    click(&window, 1000., 176.);
+    let (at, _, height) = crate::ui_test::tab_to(&panel, "Show");
+    let (x, middle) = (at.x + 10., at.y + height / 2.);
+    click(&window, x, middle);
+    // The list opens 6px below its button; rows are 32px after a 5px inset.
+    click(&window, x, at.y + height + 6. + 5. + 32. * 1.5);
     assert_eq!(
         selection.borrow().as_slice(),
         &[("providers".into(), "@1".into())],
     );
-    click(&window, 1000., 100.);
+    click(&window, x, middle);
     key(&window, Key::End.into());
     key(&window, "\n".into());
     assert_eq!(selection.borrow()[1], ("providers".into(), "@2".into()));
-    click(&window, 1000., 100.);
+    click(&window, x, middle);
     key(&window, Key::Escape.into());
     assert_eq!(selection.borrow().len(), 2);
     assert!(panel.window().is_visible());
@@ -92,21 +95,21 @@ fn kokonut_bell_hover_and_activation_render_distinct_frames() {
         slint::platform::update_timers_and_animations();
         let snapshot = panel.window().take_snapshot().unwrap();
         let width = snapshot.width() as usize;
-        (224..248)
-            .flat_map(|y| (32..56).map(move |x| y * width + x))
+        (186..212)
+            .flat_map(|y| (18..44).map(move |x| y * width + x))
             .map(|offset| snapshot.as_slice()[offset])
             .collect::<Vec<_>>()
     };
     let idle = bell_pixels();
     window.dispatch_event(WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(44., 236.),
+        position: slint::LogicalPosition::new(30., 198.),
     });
     let _ = bell_pixels();
     std::thread::sleep(std::time::Duration::from_millis(70));
     let hover = bell_pixels();
     assert_ne!(hover, idle);
 
-    click(&window, 44., 236.);
+    click(&window, 30., 198.);
     let _ = bell_pixels();
     std::thread::sleep(std::time::Duration::from_millis(70));
     let ring = bell_pixels();
@@ -127,16 +130,21 @@ fn rail_icon_press_changes_button_color_and_release_restores_it() {
     panel.show().unwrap();
     let window = windows.borrow()[0].clone();
     window.set_size(slint::PhysicalSize::new(1100, 760));
-    let position = slint::LogicalPosition::new(44., 712.);
+    let position = slint::LogicalPosition::new(180., 284.);
     let button_pixel = || {
         slint::platform::update_timers_and_animations();
         let snapshot = panel.window().take_snapshot().unwrap();
         let width = snapshot.width() as usize;
-        snapshot.as_slice()[712 * width + 30].r
+        snapshot.as_slice()[284 * width + 180]
     };
     window.dispatch_event(WindowEvent::PointerMoved { position });
     let before = button_pixel();
-    assert!(before > 200);
+    let mut plain = 0;
+    let snapshot = panel.window().take_snapshot().unwrap();
+    for x in [4u32, 215] {
+        plain = plain.max(snapshot.as_slice()[(284 * snapshot.width() + x) as usize].r);
+    }
+    assert!(before.r > plain + 10, "the selected item stands out from the rail");
     let press = WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
@@ -148,7 +156,7 @@ fn rail_icon_press_changes_button_color_and_release_restores_it() {
     window.dispatch_event(press.clone());
     let _ = button_pixel();
     std::thread::sleep(std::time::Duration::from_millis(250));
-    assert!(button_pixel() < before);
+    assert!(button_pixel().r < before.r);
     window.dispatch_event(release.clone());
     let _ = button_pixel();
     std::thread::sleep(std::time::Duration::from_millis(250));
@@ -156,7 +164,7 @@ fn rail_icon_press_changes_button_color_and_release_restores_it() {
 
     theme.set_reduced(true);
     window.dispatch_event(press);
-    assert!(button_pixel() < before);
+    assert!(button_pixel().r < before.r);
     window.dispatch_event(release);
     panel.hide().unwrap();
 }
@@ -319,7 +327,8 @@ fn compiled_workflows(check_escape: bool) {
     render(&window, 1., 1100, 760, None);
     eprintln!("panel: first rendered");
     assert_eq!(panel.global::<NotchData>().get_pending_count(), 1);
-    click(&window, 146., 182.);
+    let (allow, width, height) = crate::ui_test::tab_to(&panel, "Allow");
+    click(&window, allow.x + width / 2., allow.y + height / 2.);
     assert_eq!(
         permission.try_recv().unwrap().decision,
         "allow",
@@ -594,7 +603,7 @@ fn compiled_workflows(check_escape: bool) {
         .invoke_edit("dnd_hotkey".into(), "Ctrl+Alt+Y".into());
     state.borrow_mut().retain(&panel);
     panel.hide().unwrap();
-    notch.borrow_mut().release_panel_holds();
+    notch.borrow_mut().release_window_holds(crate::notch::Surface::Panel);
     drop(panel);
     eprintln!("panel: create");
     let panel = ParityPanel::new().unwrap();
@@ -628,7 +637,7 @@ fn compiled_workflows(check_escape: bool) {
     assert_eq!(answers["Next step"], "Test");
     panel.invoke_discard();
     host.take_dirty();
-    notch.borrow_mut().release_panel_holds();
+    notch.borrow_mut().release_window_holds(crate::notch::Surface::Panel);
     state.borrow_mut().tick(&panel, &host, &notch);
     state.borrow_mut().tick(&panel, &host, &notch);
     assert!(
@@ -672,7 +681,7 @@ fn compiled_panel_dialog_traversal_and_opener_restore() {
     panel.show().unwrap();
     let window = windows.borrow().last().unwrap().clone();
     render(&window, 1., 1100, 760, None);
-    click(&window, 44., 712.);
+    click(&window, 100., 284.);
     let focus = || {
         WindowInner::from_pub(panel.window())
             .focus_item
@@ -1028,7 +1037,7 @@ fn ordinary_panel_win32_buttons_use_their_own_coordinates() {
             ((x * scale).round() as i16 as u16 as isize)
                 | (((y * scale).round() as i16 as u16 as isize) << 16)
         };
-        let (page, y) = [(1, 144.), (2, 188.), (3, 232.)][step];
+        let (page, y) = [(1, 122.), (2, 160.), (3, 198.)][step];
         panel.set_page(4);
         unsafe {
             use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
@@ -1050,4 +1059,524 @@ fn ordinary_panel_win32_buttons_use_their_own_coordinates() {
     let weak = panel.as_weak();
     slint::Timer::single_shot(Duration::from_millis(120), move || check_step(weak, 0));
     slint::run_event_loop().unwrap();
+}
+
+/// The settings page bound to a real draft, with no hotkey or startup registration.
+fn settings_panel(pane: i32) -> (ParityPanel, tokio::runtime::Runtime) {
+    let _window = crate::ui_test::window(1100, 760);
+    let (host, _reply, _) = fixture();
+    let notch_ui = NotchWindow::new().unwrap();
+    let notch = Notch::connect(&notch_ui, host.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let panel = ParityPanel::new().unwrap();
+    let state = Panel::new(&with(&host, |s| s.settings.clone()));
+    let services = Services {
+        host,
+        runtime: runtime.handle().clone(),
+        register: Rc::new(|_| Ok(())),
+        notch,
+        notch_ui: notch_ui.as_weak(),
+    };
+    Panel::bind(&panel, state, services);
+    panel.global::<Theme>().set_reduced(true);
+    panel.show().unwrap();
+    panel.set_page(4);
+    panel.set_pane(pane);
+    panel.invoke_discard();
+    crate::ui_test::settle(&panel);
+    (panel, runtime)
+}
+
+#[test]
+fn a_switch_works_on_the_first_click_after_discard() {
+    use crate::ui_test::*;
+    let (panel, _runtime) = settings_panel(0);
+    let (at, width, height) = tab_to(&panel, "Download updates for me");
+    let centre = slint::LogicalPosition::new(at.x + width / 2., at.y + height / 2.);
+    for round in 0..3 {
+        click(&panel, centre);
+        assert!(panel.get_dirty(), "round {round}: one click makes a draft");
+        panel.invoke_discard();
+        settle(&panel);
+        assert!(!panel.get_dirty());
+    }
+    panel.hide().unwrap();
+}
+
+fn quiet(panel: &ParityPanel) -> (i32, i32, i32, i32) {
+    let field = panel.global::<PanelData>().get_fields().iter().find(|field| field.key == "quiet_start").unwrap();
+    (field.hour, field.minute, field.end_hour, field.end_minute)
+}
+
+#[test]
+fn quiet_hours_are_one_switch_and_two_different_times() {
+    let owner = Panel::new(&Settings { quiet_start: Some(23), quiet_start_min: 30, quiet_end: Some(6), ..Default::default() });
+    let mut state = owner.borrow_mut();
+    let row = |state: &Panel| settings::row(settings::SPECS.iter().find(|spec| spec.key == "quiet_start").unwrap(), &state.draft, &[]);
+    assert!(row(&state).checked);
+    state.edit("quiet_start", "off").unwrap();
+    assert!(state.draft.value("quiet_start").is_null() && state.draft.value("quiet_end").is_null());
+    assert!(!row(&state).checked);
+    state.edit("quiet_start", "on").unwrap();
+    assert!(!state.draft.dirty(), "off and on again brings the saved times back");
+    let error = state.edit("quiet_end", "time=23:30").unwrap_err();
+    assert!(error.contains("two different times"), "{error}");
+    assert_eq!(state.draft.value("quiet_end"), 6, "the same time is refused");
+
+    // A refused time stops Save once, so it is noticed, and then no longer blocks it.
+    state.edit("sounds", "false").unwrap();
+    state.errors.insert("quiet_end".into(), error.clone());
+    assert_eq!(state.refused(), Some(error));
+    assert_eq!(state.refused(), None);
+
+    // Older settings can hold one end only, or the same time twice: both mean off.
+    for (start, end) in [(Some(7), None), (None, Some(22)), (Some(9), Some(9)), (None, None)] {
+        let saved = Settings { quiet_start: start, quiet_end: end, ..Default::default() };
+        let owner = Panel::new(&saved);
+        let mut state = owner.borrow_mut();
+        assert!(!row(&state).checked);
+        assert!(!state.draft.dirty() && state.draft.merged(&saved).is_ok());
+        state.edit("quiet_start", "on").unwrap();
+        assert!(row(&state).checked, "{start:?} {end:?}");
+    }
+}
+
+#[test]
+fn a_shortcut_row_has_one_switch_for_its_keys() {
+    let owner = Panel::new(&Settings { dnd_hotkey: "ctrl+shift+arrowleft".into(), launch_hotkey: String::new(), ..Default::default() });
+    let mut state = owner.borrow_mut();
+    let row = |state: &Panel, key: &str| settings::row(settings::SPECS.iter().find(|spec| spec.key == key).unwrap(), &state.draft, &[]);
+    let names: Vec<_> = row(&state, "dnd_hotkey").options.iter().collect();
+    assert_eq!(names, ["Ctrl", "Shift", "←"]);
+    state.edit("dnd_hotkey", "off").unwrap();
+    assert_eq!(state.draft.value("dnd_hotkey"), "");
+    state.edit("dnd_hotkey", "on").unwrap();
+    assert!(!state.draft.dirty());
+    assert!(!row(&state, "launch_hotkey").checked, "no keys means off");
+    state.edit("launch_hotkey", "on").unwrap();
+    assert_eq!(state.draft.value("launch_hotkey"), "ctrl+shift+t");
+    assert!(row(&state, "launch_hotkey").checked);
+    state.edit("launch_hotkey", "off").unwrap();
+    assert_eq!(state.draft.value("launcher_enabled"), false);
+    assert_eq!(state.draft.value("launch_hotkey"), "ctrl+shift+t", "the keys are kept for next time");
+}
+
+/// Every setting that had a control still has one, on its own row or as part of another.
+#[test]
+fn no_setting_lost_its_control() {
+    for key in ["providers", "auto_start", "auto_update", "launcher_enabled", "launch_hotkey", "agents_hotkey", "monitor", "edge", "notch_on_hover", "theme", "accent",
+        "notch_theme", "notch_surface", "notch_solid", "notch_own", "notch_accent", "reduce_motion", "lyrics_online", "sounds", "notifications_inside_notch", "toast_when_fullscreen", "dnd_hotkey",
+        "quiet_start", "quiet_end", "follow_quiet_time", "questions_mode", "takeover_secs", "request_popup_secs", "dt_views", "dt_rows_day",
+        "dt_rows_week", "dt_rows_month", "dt_notes", "dt_glance", "dt_glance_kind", "dt_alert_target", "daily_target", "end_of_day", "start_of_day",
+        "work_days", "holidays", "half_days"] {
+        assert!(settings::SPECS.iter().any(|spec| spec.key == key), "{key}");
+    }
+}
+
+/// Clicking a side of a screen picks both the screen and the side.
+#[test]
+fn the_screen_picture_sets_monitor_and_edge() {
+    use crate::ui_test::*;
+    let (panel, _runtime) = settings_panel(1);
+    let owner = Panel::new(&Settings::default());
+    let draft = Draft::new(&Settings::default());
+    let spec = settings::SPECS.iter().find(|spec| spec.key == "edge").unwrap();
+    let screens = ["Dell".to_string(), "LG".to_string()];
+    let data = panel.global::<PanelData>();
+    data.set_fields(settings::model(vec![settings::row(spec, &draft, &screens)]));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let log = edits.clone();
+    data.on_edit(move |key, value| {
+        log.borrow_mut().push(format!("{key} {value}"));
+        owner.borrow_mut().edit(&key, &value).unwrap();
+    });
+    let (at, width, height) = tab_to(&panel, "LG: Right");
+    click(&panel, slint::LogicalPosition::new(at.x + width / 2., at.y + height / 2.));
+    assert_eq!(*edits.borrow(), ["monitor @1", "edge @1"]);
+    // A saved screen that is gone falls back to the first, like the notch itself.
+    let mut draft = draft;
+    draft.edit("monitor", json!(4));
+    assert!(settings::row(spec, &draft, &screens).choices.row_data(0).unwrap().selected);
+    panel.hide().unwrap();
+}
+
+#[test]
+fn times_are_said_the_way_people_plan() {
+    use chrono::TimeZone;
+    let at = |day, hour, minute| chrono::Local.with_ymd_and_hms(2026, 12, day, hour, minute, 0).unwrap();
+    let now = at(24, 10, 0);
+    assert_eq!(reset(None, now, true), "");
+    assert_eq!(reset(Some(at(24, 9, 0).timestamp()), now, true), "Resets now");
+    assert_eq!(reset(Some(at(24, 14, 5).timestamp()), now, true), "Resets at 14:05");
+    assert_eq!(reset(Some(at(24, 14, 5).timestamp()), now, false), "Resets at 2:05 PM");
+    assert_eq!(reset(Some(at(28, 9, 0).timestamp()), now, true), "Resets Mon 09:00");
+    assert_eq!(moment(at(2, 9, 0), now, true), "2 Dec 09:00");
+    assert_eq!([age(20_000), age(180_000), age(7_200_000), age(90_000_000)], ["just now", "3 min ago", "2 h ago", "yesterday"]);
+}
+
+#[test]
+fn time_picker_starts_on_the_hour_and_escape_returns_to_its_button() {
+    use crate::ui_test::*;
+    let (panel, _runtime) = settings_panel(4);
+    tab_to(&panel, "Quiet hours");
+    key(&panel, " ");
+    assert!(panel.get_dirty(), "one switch turns quiet hours on");
+    tab_to(&panel, "Pick start time");
+    key(&panel, " ");
+    assert_eq!((popups(&panel), focused_label(&panel).as_str()), (1, "Hour"));
+    key(&panel, Key::Tab);
+    assert_eq!(focused_label(&panel), "Minute");
+    key(&panel, Key::Escape);
+    assert_eq!((popups(&panel), focused_label(&panel).as_str()), (0, "Pick start time"));
+    assert_eq!(quiet(&panel), (22, 0, 7, 0), "Escape changes nothing");
+    key(&panel, " ");
+    key(&panel, Key::DownArrow);
+    key(&panel, Key::Tab);
+    for _ in 0..3 {
+        key(&panel, Key::DownArrow);
+    }
+    tab_to(&panel, "Set");
+    key(&panel, " ");
+    assert_eq!(quiet(&panel), (23, 3, 7, 0));
+    panel.hide().unwrap();
+}
+
+/// Pictures for a person to look at: target/native/redesign/window-*.png.
+#[test]
+fn the_window_renders_every_page_state_and_size() {
+    use crate::ui_test as person;
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(Offscreen(windows.clone()))).unwrap();
+    let (host, _reply, _) = fixture();
+    let notch_ui = NotchWindow::new().unwrap();
+    let notch = Notch::connect(&notch_ui, host.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let panel = ParityPanel::new().unwrap();
+    let state = Panel::new(&with(&host, |s| s.settings.clone()));
+    let services = Services {
+        host: host.clone(),
+        runtime: runtime.handle().clone(),
+        register: Rc::new(|_| Ok(())),
+        notch: notch.clone(),
+        notch_ui: notch_ui.as_weak(),
+    };
+    Panel::bind(&panel, state.clone(), services);
+    panel.show().unwrap();
+    let window = windows.borrow().last().unwrap().clone();
+    let data = panel.global::<PanelData>();
+    data.set_release_loading(false);
+    data.set_release_status("".into());
+    data.set_releases(settings::model(crate::panel_services::release_rows(&json!([
+        {"version":"0.1.5","current":true,"date":"2026-12-01","notes":"n"},
+        {"version":"0.1.4","current":false,"date":"2026-11-28","notes":"n","download":"d"}
+    ]))));
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native/redesign");
+    std::fs::create_dir_all(&folder).unwrap();
+    let shot = |name: &str, width: u32, height: u32| {
+        render(&window, 1., width, height, Some(&folder.join(format!("window-{name}.png"))));
+    };
+    with(&host, |s| {
+        let session = s.sessions.get_mut("claude:session-2").unwrap();
+        session.attention = true;
+        session.context_tokens = Some(120_000);
+        s.sessions.get_mut("claude:session-4").unwrap().compact_queued = true;
+        let done = s.sessions.get_mut("claude:session-6").unwrap();
+        done.state = "done".into();
+        done.last_event_ms -= 180_000;
+        done.activity = "Added the retry and its test. All 42 tests pass.".into();
+        s.usage.get_mut("codex").unwrap().windows[0].used_percent = 97.;
+        let named = s.sessions.get_mut("codex:session-5").unwrap();
+        named.name = "Fix the login redirect on slow connections and add a test for it".into();
+        named.activity = "Running cargo test".into();
+        s.sessions.get_mut("codex:session-3").unwrap().action_error = Some("The terminal for this session is closed.".into());
+    });
+    let names = ["inbox", "sessions", "usage", "alerts", "general", "appearance", "notifications", "desktime", "connections", "about"];
+    for dark in [true, false] {
+        with(&host, |s| s.settings.theme = if dark { "dark" } else { "light" }.into());
+        let theme = if dark { "dark" } else { "light" };
+        for (index, name) in names.into_iter().enumerate() {
+            let index = index as i32;
+            panel.set_page(index.min(4));
+            panel.set_pane([0, 1, 4, 5, 6, 7][(index - 4).max(0) as usize]);
+            state.borrow_mut().tick(&panel, &host, &notch);
+            panel.global::<Theme>().set_reduced(true);
+            shot(&format!("{name}-{theme}"), 1100, 760);
+            shot(&format!("{name}-{theme}-small"), 900, 580);
+        }
+        window.set_size(slint::PhysicalSize::new(1100, 760));
+
+        // Sessions with nothing waiting: the list itself, one row under the pointer.
+        let requests = panel.global::<NotchData>().get_requests();
+        panel.global::<NotchData>().set_requests(Default::default());
+        panel.set_page(1);
+        window.dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(500., 160.) });
+        std::thread::sleep(Duration::from_millis(5));
+        shot(&format!("sessions-hover-{theme}"), 1100, 760);
+        shot(&format!("sessions-hover-{theme}-small"), 900, 580);
+        window.set_size(slint::PhysicalSize::new(1100, 760));
+        person::tab_to(&panel, "Compact");
+        std::thread::sleep(Duration::from_millis(460));
+        shot(&format!("sessions-focus-{theme}"), 1100, 760);
+        person::tab_to(&panel, "Cancel compact");
+        std::thread::sleep(Duration::from_millis(460));
+        shot(&format!("sessions-queued-{theme}"), 1100, 760);
+        person::tab_to(&panel, "Close session");
+        person::key(&panel, " ");
+        shot(&format!("close-session-{theme}"), 1100, 760);
+        person::key(&panel, Key::Escape);
+        panel.set_page(0);
+        panel.global::<NotchData>().set_pending_count(0);
+        shot(&format!("inbox-empty-{theme}"), 1100, 760);
+        panel.global::<NotchData>().set_requests(requests);
+
+        window.set_size(slint::PhysicalSize::new(1100, 760));
+        panel.set_page(3);
+        let alerts = data.get_alerts();
+        data.set_alerts(Default::default());
+        shot(&format!("alerts-empty-{theme}"), 1100, 760);
+        data.set_alerts(alerts);
+        panel.set_page(1);
+        let rows = panel.get_session_rows();
+        let waiting = panel.global::<NotchData>().get_requests();
+        panel.global::<NotchData>().set_requests(Default::default());
+        panel.set_session_rows(Default::default());
+        panel.set_session_count(0);
+        shot(&format!("sessions-empty-{theme}"), 1100, 760);
+        panel.set_session_rows(rows);
+        panel.global::<NotchData>().set_requests(waiting);
+        panel.set_page(4);
+        panel.set_pane(6);
+        data.set_claude_hooks(true);
+        data.set_codex_hooks(true);
+        shot(&format!("connections-on-{theme}"), 1100, 760);
+        panel.set_page(4);
+        panel.set_pane(1);
+        state.borrow_mut().set_monitors(&panel, vec!["DELL U2723QE".into(), "Built-in display".into(), "LG ULTRAWIDE".into()]);
+        panel.global::<Theme>().set_reduced(true);
+        shot(&format!("screens-{theme}"), 1100, 760);
+        shot(&format!("screens-{theme}-small"), 900, 580);
+        window.set_size(slint::PhysicalSize::new(1100, 760));
+        person::tab_to(&panel, "LG ULTRAWIDE: Left");
+        shot(&format!("screens-focus-{theme}"), 1100, 760);
+        state.borrow_mut().set_monitors(&panel, vec!["Display 1".into()]);
+        panel.set_pane(4);
+        data.invoke_edit("quiet_start".into(), "on".into());
+        panel.global::<Theme>().set_reduced(true);
+        shot(&format!("quiet-{theme}"), 1100, 760);
+        data.invoke_edit("quiet_end".into(), "time=22:00".into());
+        panel.global::<Theme>().set_reduced(true);
+        shot(&format!("quiet-error-{theme}"), 1100, 760);
+        shot(&format!("quiet-error-{theme}-small"), 900, 580);
+        window.set_size(slint::PhysicalSize::new(1100, 760));
+        panel.invoke_discard();
+        person::settle(&panel);
+        person::tab_to(&panel, "Change keys: Keys for Do not disturb");
+        person::key(&panel, " ");
+        shot(&format!("recording-{theme}"), 1100, 760);
+        person::key(&panel, Key::Escape);
+        data.invoke_edit("request_popup_secs".into(), "0".into());
+        panel.global::<Theme>().set_reduced(true);
+        data.set_settings_y(-400.);
+        shot(&format!("notifications-end-{theme}"), 1100, 760);
+        data.set_settings_y(0.);
+        panel.invoke_discard();
+        panel.set_pane(0);
+        data.invoke_edit("auto_update".into(), "false".into());
+        panel.global::<Theme>().set_reduced(true);
+        shot(&format!("draft-{theme}"), 1100, 760);
+        shot(&format!("draft-{theme}-small"), 900, 580);
+        window.set_size(slint::PhysicalSize::new(1100, 760));
+        person::tab_to(&panel, "Show");
+        person::key(&panel, " ");
+        shot(&format!("menu-{theme}"), 1100, 760);
+        person::key(&panel, Key::Escape);
+        panel.invoke_request_close();
+        shot(&format!("save-changes-{theme}"), 1100, 760);
+        panel.invoke_cancel_modal();
+        panel.set_status("Not saved: Another app already uses Ctrl + Alt + D. Pick different keys or turn this off.".into());
+        shot(&format!("draft-error-{theme}"), 1100, 760);
+        panel.invoke_discard();
+        panel.set_status("Saved".into());
+        panel.global::<Theme>().set_reduced(true);
+        shot(&format!("saved-{theme}"), 1100, 760);
+        panel.set_status("".into());
+        panel.set_pane(4);
+        person::settle(&panel);
+        data.invoke_edit("quiet_start".into(), "on".into());
+        panel.global::<Theme>().set_reduced(true);
+        person::tab_to(&panel, "Pick end time");
+        person::key(&panel, " ");
+        shot(&format!("time-{theme}"), 1100, 760);
+        person::key(&panel, Key::Escape);
+        data.set_clock_24(false);
+        person::key(&panel, " ");
+        shot(&format!("time-12h-{theme}"), 1100, 760);
+        person::key(&panel, Key::Escape);
+        data.set_clock_24(true);
+        panel.invoke_discard();
+        panel.set_pane(5);
+        person::settle(&panel);
+        person::tab_to(&panel, "Add a date: Holidays");
+        person::key(&panel, " ");
+        shot(&format!("calendar-{theme}"), 1100, 760);
+        person::key(&panel, Key::Escape);
+        for day in ["2027-01-01", "2027-01-26", "2027-08-15", "2027-10-02", "2027-12-25", "2027-12-26"] {
+            data.invoke_edit("holidays".into(), day.into());
+        }
+        panel.global::<Theme>().set_reduced(true);
+        shot(&format!("dates-{theme}"), 1100, 760);
+        panel.invoke_discard();
+        data.set_report_open(true);
+        person::settle(&panel);
+        shot(&format!("report-short-{theme}"), 1100, 760);
+        data.invoke_action("manual-report".into(), "".into());
+        shot(&format!("report-{theme}"), 1100, 760);
+        shot(&format!("report-{theme}-small"), 900, 580);
+        panel.invoke_cancel_modal();
+        data.set_report_fields(false);
+    }
+    let theme = panel.global::<Theme>();
+    theme.set_dark(true);
+    theme.set_reduced(true);
+    theme.set_contrast_bg(slint::Color::from_rgb_u8(0, 0, 0));
+    theme.set_contrast_fg(slint::Color::from_rgb_u8(255, 255, 255));
+    theme.set_contrast_accent(slint::Color::from_rgb_u8(26, 235, 255));
+    theme.set_contrast_accent_ink(slint::Color::from_rgb_u8(0, 0, 0));
+    theme.set_high_contrast(true);
+    window.set_size(slint::PhysicalSize::new(1100, 760));
+    for (page, pane, name) in [(1, 0, "sessions"), (2, 0, "usage"), (4, 1, "appearance"), (4, 4, "notifications")] {
+        panel.set_page(page);
+        panel.set_pane(pane);
+        shot(&format!("contrast-{name}"), 1100, 760);
+    }
+    panel.hide().unwrap();
+}
+
+/// Compact can be cancelled, so it runs at once; closing ends a process, so it asks.
+#[test]
+fn a_session_row_acts_in_one_click_and_only_closing_asks() {
+    use crate::ui_test::*;
+    let _window = window(1100, 760);
+    let panel = ParityPanel::new().unwrap();
+    panel.global::<Theme>().set_reduced(true);
+    panel.set_page(1);
+    panel.set_session_rows(settings::model(vec![NotchSession {
+        key: "claude:one".into(),
+        provider: "claude".into(),
+        name: "nubi".into(),
+        ..Default::default()
+    }]));
+    panel.set_session_count(1);
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let log = done.clone();
+    panel.global::<PanelData>().on_action(move |action, key| log.borrow_mut().push(format!("{action} {key}")));
+    panel.show().unwrap();
+    settle(&panel);
+    for (label, action) in [
+        ("Open terminal: nubi", "jump claude:one"),
+        ("Copy path", "copy-session-path claude:one"),
+        ("New terminal", "new claude:one"),
+        ("Compact", "compact claude:one"),
+    ] {
+        let (at, _, height) = tab_to(&panel, label);
+        done.borrow_mut().clear();
+        click(&panel, slint::LogicalPosition::new(at.x + 12., at.y + height / 2.));
+        assert_eq!(*done.borrow(), [action]);
+    }
+    let (at, width, height) = tab_to(&panel, "Close session");
+    done.borrow_mut().clear();
+    click(&panel, slint::LogicalPosition::new(at.x + width / 2., at.y + height / 2.));
+    assert!(done.borrow().is_empty());
+    assert_eq!(panel.get_confirmation_key(), "claude:one");
+    key(&panel, Key::Escape);
+    assert_eq!(panel.get_confirmation_key(), "");
+    panel.hide().unwrap();
+}
+
+/// Tab moves to a control below the edge of the page: the page follows, for every row.
+#[test]
+fn tab_scrolls_each_control_into_view() {
+    use crate::ui_test::*;
+    let (panel, _runtime) = settings_panel(4);
+    panel.window().dispatch_event(WindowEvent::Resized { size: slint::LogicalSize::new(900., 580.) });
+    panel.window().set_size(slint::PhysicalSize::new(900, 580));
+    settle(&panel);
+    let mut last = Vec::new();
+    for _ in 0..30 {
+        key(&panel, Key::Tab);
+        settle(&panel);
+        let label = focused_label(&panel);
+        if ["Answer Claude's questions in Nubi", "Ask in the terminal after"].contains(&label.as_str()) {
+            last.push((label, panel.global::<PanelData>().get_settings_y()));
+        }
+    }
+    assert_eq!(last.len(), 2, "{last:?}");
+    assert!(last[1].1 < last[0].1 && last[0].1 < 0., "{last:?}");
+    panel.hide().unwrap();
+}
+
+/// A page glides in once and then costs nothing: no animation may run at rest.
+#[test]
+fn a_page_arrives_and_then_rests() {
+    use crate::ui_test::*;
+    let _window = window(1100, 760);
+    let panel = ParityPanel::new().unwrap();
+    panel.show().unwrap();
+    settle(&panel);
+    for reduced in [false, true] {
+        panel.global::<Theme>().set_reduced(reduced);
+        for (page, pane) in [(1, 0), (4, 1), (2, 1), (4, 7)] {
+            panel.set_page(page);
+            panel.set_pane(pane);
+            settle(&panel);
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(350));
+                settle(&panel);
+            }
+            settle(&panel);
+            assert!(!panel.window().has_active_animations(), "page {page}, reduced motion {reduced}");
+        }
+    }
+    panel.hide().unwrap();
+}
+
+/// Owner: "that's what seamless is". A switch may add rows or the save bar, but it stays under a pointer that does not move.
+#[test]
+fn still_pointer_in_the_window() {
+    use crate::ui_test::*;
+    let (panel, _runtime) = settings_panel(0);
+    let (mut tried, mut moved) = (0, Vec::new());
+    for pane in 0..6 {
+        panel.set_pane(pane);
+        panel.invoke_discard();
+        settle(&panel);
+        settle(&panel);
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            key(&panel, Key::Tab);
+            settle(&panel);
+            let Some(control) = focused_control(&panel) else { continue };
+            if !control.checkable {
+                continue;
+            }
+            if seen.contains(&control.label) {
+                break;
+            }
+            seen.push(control.label.clone());
+            tried += 1;
+            let point = control.middle();
+            for _ in 0..2 {
+                click(&panel, point);
+                settle(&panel);
+                settle(&panel);
+                match focused_control(&panel) {
+                    Some(now) if now.label == control.label && now.holds(point) => {}
+                    now => moved.push(format!("page {pane}: {:?} was at {point:?}, now {now:?}", control.label)),
+                }
+            }
+        }
+    }
+    panel.hide().unwrap();
+    assert!(tried >= 15, "only {tried} controls were tried");
+    assert!(moved.is_empty(), "{} of {tried} moved away\n{}", moved.len(), moved.join("\n"));
 }

@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForS
 pub enum Action {
     Settings,
     Launcher,
+    Agents,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -47,11 +48,7 @@ impl Drop for Owner {
 /// Ownership is acquired on the GUI thread and held until all UI services stop.
 pub fn enter(runtime: &tokio::runtime::Runtime, action: Action) -> Result<Option<Owner>, String> {
     let sid = pipe::current_user_sid().ok_or("cannot read current user SID")?;
-    let suffix = if nubi_core::isolation::development() {
-        "-dev"
-    } else {
-        ""
-    };
+    let suffix = nubi_core::isolation::suffix();
     enter_at(
         runtime,
         action,

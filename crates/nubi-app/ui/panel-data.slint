@@ -2,11 +2,13 @@ export struct FieldChoice { value: string, label: string, selected: bool }
 export struct PanelField {
     key: string, label: string, description: string, section: string, kind: string,
     value: string, checked: bool, selected: int, options: [string], choices: [FieldChoice],
-    minimum: int, maximum: int, number: int, hour: int, minute: int, enabled: bool, error: string,
+    minimum: int, maximum: int, number: int, hour: int, minute: int,
+    // The other end of a time span.
+    end-hour: int, end-minute: int, enabled: bool, error: string,
     first: bool, last: bool,
     hours: [string], minutes: [string], minute-index: int,
 }
-export struct PanelAlert { time: string, provider: string, text: string, queued: bool, count: int }
+export struct PanelAlert { time: string, provider: string, title: string, text: string, queued: bool, count: int }
 export struct PanelRelease { title: string, date: string, notes: string, download: string, current: bool }
 export struct CalendarDay { label: string, date: string }
 // Page-switch choreography (owner, 2026-11-28; LottieFiles motion-design rules): the heading

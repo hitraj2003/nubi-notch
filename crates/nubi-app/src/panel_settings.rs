@@ -23,6 +23,9 @@ impl Draft {
     pub fn value(&self, key: &str) -> Value {
         self.edits.get(key).unwrap_or(&self.baseline[key]).clone()
     }
+    pub fn saved(&self, key: &str) -> Value {
+        self.baseline[key].clone()
+    }
     pub fn edit(&mut self, key: &str, value: Value) {
         if self.baseline[key] == value {
             self.edits.remove(key);
@@ -45,8 +48,8 @@ impl Draft {
     }
     pub fn edit_text(&mut self, key: &str, text: &str) -> Result<(), String> {
         let value = match key {
-            "takeover_secs" | "request_popup_secs" | "monitor" | "quiet_start_min" | "quiet_end_min" => {
-                json!(text.parse::<u32>().map_err(|_| "Enter a whole number")?)
+            "takeover_secs" | "request_popup_secs" | "notch_solid" | "monitor" | "quiet_start_min" | "quiet_end_min" => {
+                json!(text.parse::<u32>().map_err(|_| "Type a whole number")?)
             }
             "quiet_start" | "quiet_end" => {
                 if text.is_empty() {
@@ -104,13 +107,13 @@ impl Draft {
 
 pub fn validate(settings: &Settings) -> Result<(), String> {
     if !(3..=95).contains(&settings.takeover_secs) {
-        return Err("Move to terminal after must be 3–95 seconds".into());
+        return Err("The terminal can ask after 3 to 95 seconds".into());
     }
     if settings.request_popup_secs > 120 {
-        return Err("Keep cards open must be 0–120 seconds".into());
+        return Err("A request can close after up to 120 seconds".into());
     }
     if settings.quiet_start.is_some_and(|v| v > 23) || settings.quiet_end.is_some_and(|v| v > 23) {
-        return Err("Quiet hours must be 00:00–23:00".into());
+        return Err("Pick quiet hours between 00:00 and 23:59".into());
     }
     crate::tray::parse_shortcuts(settings)?;
     nubi_core::desktime::validate_settings(settings)
@@ -125,6 +128,45 @@ pub struct Spec {
     pub kind: &'static str,
     pub options: &'static [(&'static str, &'static str)],
 }
+type Clock = Option<(i32, i32)>;
+/// Both ends of the quiet hours as hour and minute, each if it is set.
+pub fn quiet_hours(value: impl Fn(&str) -> Value) -> (Clock, Clock) {
+    let read = |key: &str| Some((value(key).as_i64()? as i32, value(&format!("{key}_min")).as_i64().unwrap_or(0) as i32));
+    (read("quiet_start"), read("quiet_end"))
+}
+/// "ctrl+shift+arrowleft" as the words on the keys.
+pub fn key_names(shortcut: &str) -> Vec<String> {
+    shortcut
+        .split('+')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".into(),
+            "super" | "meta" => "Win".into(),
+            "arrowleft" => "←".into(),
+            "arrowright" => "→".into(),
+            "arrowup" => "↑".into(),
+            "arrowdown" => "↓".into(),
+            "escape" => "Esc".into(),
+            "pageup" => "Page Up".into(),
+            "pagedown" => "Page Down".into(),
+            "backquote" => "`".into(),
+            "backslash" => "\\".into(),
+            "bracketleft" => "[".into(),
+            "bracketright" => "]".into(),
+            "comma" => ",".into(),
+            "equal" => "=".into(),
+            "minus" => "-".into(),
+            "period" => ".".into(),
+            "quote" => "'".into(),
+            "semicolon" => ";".into(),
+            "slash" => "/".into(),
+            _ => {
+                let mut letters = part.chars();
+                letters.next().map(|first| first.to_uppercase().to_string() + letters.as_str()).unwrap_or_default()
+            }
+        })
+        .collect()
+}
 macro_rules! field {
     ($p:expr,$k:expr,$l:expr,$d:expr,$s:expr,$t:expr,$o:expr) => {
         Spec {
@@ -138,7 +180,7 @@ macro_rules! field {
         }
     };
 }
-const THEMES: &[(&str, &str)] = &[("light", "Light"), ("dark", "Dark"), ("system", "System")];
+const THEMES: &[(&str, &str)] = &[("light", "Light"), ("dark", "Dark"), ("system", "Like Windows")];
 const ACCENTS: &[(&str, &str)] = &[
     ("yellow", "Yellow"),
     ("terracotta", "Terracotta"),
@@ -150,38 +192,45 @@ const ACCENTS: &[(&str, &str)] = &[
 const PERIOD: &[(&str, &str)] = &[
     ("target", "Target"),
     ("todate", "To date"),
-    ("balance", "Balance"),
+    ("balance", "Ahead or behind"),
     ("eod", "At end of day"),
-    ("late", "Late arrival"),
+    ("late", "Can be late by"),
 ];
 pub const SPECS: &[Spec] = &[
-    field!(0,"providers","Show sessions from","Which coding agents Nubi keeps an eye on","","select", &[("both","Both"),("claude","Claude"),("codex","Codex")]),
-    field!(0,"auto_start","Start with Windows","Opens Nubi when you sign in","","bool", &[]),
-    field!(0,"auto_update","Update automatically","Downloads updates in the background, then asks when to install. When off, asks before downloading.","","bool", &[]),
-    field!(0,"launcher_enabled","Open Claude or Codex from Explorer","Press the shortcut in a File Explorer window to open a terminal in that folder","Launcher","bool", &[]),
-    field!(0,"launch_hotkey","Launcher shortcut","Select Record, then press a key combination.","","shortcut", &[]),
-    field!(1,"monitor","Monitor","Choose which display shows the notch.","Notch placement","monitor", &[]),
-    field!(1,"edge","Edge","Where the notch sits on the screen","","select", &[("top","Top"),("right","Right"),("left","Left"),("bottom","Bottom")]),
-    field!(1,"notch_on_hover","Shrink when not in use","The notch becomes a thin line until you point at it","","bool", &[]),
-    field!(1,"theme","Theme","","Panel","theme", THEMES),
-    field!(1,"accent","Accent","Color of buttons, switches and the selected item","","accent", ACCENTS),
-    field!(1,"notch_theme","Theme","","Notch & notifications","theme", THEMES),
-    field!(1,"notch_accent","Accent","Color of buttons, switches and the selected item","","accent", ACCENTS),
-    field!(1,"reduce_motion","Reduce motion","Simple fades instead of bouncy animations. Also on when Windows asks for less motion.","","bool", &[]),
-    field!(1,"lyrics_online","Find lyrics online","The Music tab sends the song title, artist, album and length to lrclib.net to get synced lyrics","Music","bool", &[]),
-    field!(4,"sounds","Sounds","Play a short sound for each alert","","bool", &[]),
-    field!(4,"notifications_inside_notch","Keep notifications inside the notch","Show toasts and request cards inside the notch on every edge. Overrides Windows notifications in full screen.","","bool", &[]),
-    field!(4,"toast_when_fullscreen","Use Windows notifications in full screen","Applies when Keep notifications inside the notch is off","","bool", &[]),
-    field!(4,"dnd_hotkey","Keyboard shortcut","Turns Do not disturb on or off.","Do not disturb","shortcut", &[]),
-    field!(4,"quiet_start","Quiet hours from","Stay quiet between these hours","","hour", &[]),
-    field!(4,"quiet_end","Quiet hours to","Quiet hours can cross midnight","","hour", &[]),
-    field!(4,"follow_quiet_time","Follow Windows Focus","Stay quiet while Windows Focus or Do not disturb is on","","bool", &[]),
-    field!(4,"questions_mode","Agent questions","Choices only shows the prompt's options. Full also lets you type an answer.","Questions & approvals","select", &[("off","Off"),("system","Choices only"),("full","Full")]),
-    field!(4,"request_layout","Request cards","How multiple requests appear","","select", &[("stack","Stacked"),("list","Side by side")]),
-    field!(4,"takeover_secs","Move to terminal after","Time to answer in Nubi before the terminal asks instead","","number", &[]),
-    field!(4,"request_popup_secs","Keep cards open","0 keeps cards open until answered","","number", &[]),
+    field!(0,"providers","Show","","","select", &[("both","Claude and Codex"),("claude","Claude"),("codex","Codex")]),
+    field!(0,"auto_start","Open Nubi when I sign in","","","bool", &[]),
+    field!(0,"auto_update","Download updates for me","Nubi asks before it installs","","bool", &[]),
+    field!(0,"agents_hotkey","Open the Agents window","What each terminal is doing, in a window of its own","","shortcut", &[]),
+    field!(0,"launch_hotkey","Open Claude or Codex in a folder","Press the keys while a folder is open","","shortcut", &[]),
+    // Pane -1: a value without a row of its own; another row shows and edits it.
+    field!(-1,"launcher_enabled","","","","bool", &[]),
+    field!(-1,"monitor","","","","monitor", &[]),
+    field!(-1,"quiet_end","","","","hour", &[]),
+    field!(1,"edge","Where the notch sits","Click a side of the screen","Notch","place", &[("top","Top"),("right","Right"),("left","Left"),("bottom","Bottom")]),
+    field!(1,"notch_on_hover","Shrink to a thin line when I'm not using it","","","bool", &[]),
+    field!(1,"notch_theme","Look","","","theme", THEMES),
+    field!(1,"notch_surface","Surface","For the notch, its messages and the Agents window","","surface", crate::surface::SURFACES),
+    field!(1,"notch_own","Surface color","","","own", crate::surface::OWN),
+    field!(1,"notch_solid","See-through","How much shows through the notch","","solid", &[]),
+    field!(1,"notch_accent","Color","","","accent", ACCENTS),
+    field!(1,"theme","Look","","This window","theme", THEMES),
+    field!(1,"accent","Color","","","accent", ACCENTS),
+    field!(1,"reduce_motion","Less movement","Things fade instead of sliding","More","bool", &[]),
+    field!(1,"lyrics_online","Find lyrics online","Sends the song's title, artist, album and length to lrclib.net","","bool", &[]),
+    field!(4,"sounds","Play sounds","","","bool", &[]),
+    field!(4,"notifications_inside_notch","Always show alerts in the notch","Even in full screen","","bool", &[]),
+    field!(4,"toast_when_fullscreen","In full screen, use Windows notifications","","","bool", &[]),
+    field!(4,"quiet_start","Quiet hours","","Do not disturb","hour", &[]),
+    field!(4,"follow_quiet_time","Stay quiet when Windows is","During Windows Focus or its own Do not disturb","","bool", &[]),
+    field!(4,"dnd_hotkey","Keys for Do not disturb","","","shortcut", &[]),
+    field!(4,"questions_mode","Answer Claude's questions in Nubi","","When an agent asks","select", &[("off","No"),("system","Pick an answer"),("full","Pick or type")]),
+    field!(4,"takeover_secs","Ask in the terminal after","","","number", &[]),
+    field!(4,"request_popup_secs","Close a request after","It still waits for you in the notch","","number", &[]),
+    field!(4,"warn_stuck","Tell me when an agent seems stuck","The same step keeps failing, or nothing happens for a while","","bool", &[]),
+    field!(4,"warn_limit","Tell me when a limit will not last","","","bool", &[]),
+    field!(4,"away_card","Sum up what I missed","When you unlock the PC or come back to it","","bool", &[]),
     field!(5,"dt_views","Sections","Which cards appear in the notch's DeskTime tab","Notch tab","multi", &[("day","Today"),("week","Week"),("month","Month")]),
-    field!(5,"dt_rows_day","Today rows","Values shown on the Today card","","multi", &[("done","Done"),("finish","Finish at"),("target","Target"),("late","Late arrival"),("nonprod","Non-productive")]),
+    field!(5,"dt_rows_day","Today rows","Values shown on the Today card","","multi", &[("done","Done"),("finish","Finish at"),("target","Target"),("late","Can be late by"),("nonprod","Non-productive")]),
     field!(5,"dt_rows_week","Week rows","Values shown on the Week card","","multi", PERIOD),
     field!(5,"dt_rows_month","Month rows","Values shown on the Month card","","multi", PERIOD),
     field!(5,"dt_notes","Descriptions","Small grey line under each value, like “48% of target”","","bool", &[]),
@@ -207,6 +256,15 @@ pub fn text(value: &Value) -> String {
 pub fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(rows)).into()
 }
+/// A row that means nothing with the other choices takes no space.
+pub fn offered(key: &str, draft: &Draft) -> bool {
+    let surface = text(&draft.value("notch_surface"));
+    match key {
+        "notch_own" => surface == "color",
+        "notch_solid" => matches!(surface.as_str(), "fade" | "clear" | "acrylic"),
+        _ => true,
+    }
+}
 pub fn row(spec: &Spec, draft: &Draft, monitors: &[String]) -> PanelField {
     let value = draft.value(spec.key);
     let string = text(&value);
@@ -215,21 +273,28 @@ pub fn row(spec: &Spec, draft: &Draft, monitors: &[String]) -> PanelField {
         .iter()
         .map(|(_, label)| SharedString::from(*label))
         .collect();
-    let mut selected = spec
+    let selected = spec
         .options
         .iter()
         .position(|(key, _)| *key == string)
         .unwrap_or(0) as i32;
-    if spec.kind == "hour" {
-        options = std::iter::once("Off".into())
-            .chain((0..24).map(|h| format!("{h:02}:00").into()))
-            .collect();
-        selected = value.as_i64().map_or(0, |v| v as i32 + 1);
-    } else if spec.kind == "monitor" {
-        options = monitors.iter().map(|s| s.as_str().into()).collect();
-        selected = value.as_i64().unwrap_or(0) as i32;
+    if spec.kind == "shortcut" {
+        options = key_names(&string).into_iter().map(Into::into).collect();
     }
-    let choices = if spec.kind == "dates" {
+    let choices = if spec.kind == "place" {
+        // A screen that is gone puts the notch on the first one.
+        let saved = draft.value("monitor").as_u64().unwrap_or(0) as usize;
+        let here = if saved < monitors.len() { saved } else { 0 };
+        monitors
+            .iter()
+            .enumerate()
+            .map(|(index, name)| FieldChoice {
+                value: index.to_string().into(),
+                label: name.as_str().into(),
+                selected: index == here,
+            })
+            .collect()
+    } else if spec.kind == "dates" {
         value
             .as_array()
             .into_iter()
@@ -252,15 +317,18 @@ pub fn row(spec: &Spec, draft: &Draft, monitors: &[String]) -> PanelField {
             })
             .collect()
     };
+    // One idea, one switch: quiet hours are on only when both ends are set and differ.
+    let quiet = quiet_hours(|key| draft.value(key));
+    let quiet_on = quiet.0.is_some() && quiet.1.is_some() && quiet.0 != quiet.1;
+    let (end_hour, end_minute) = quiet.1.unwrap_or_default();
     let (hour, minute) = if spec.kind == "hour" {
-        (
-            value.as_i64().map_or(0, |v| v as i32 + 1),
-            draft.value(&format!("{}_min", spec.key)).as_i64().unwrap_or(0) as i32,
-        )
-    } else { string
-        .split_once(':')
-        .and_then(|(h, m)| Some((h.parse().ok()?, m.parse().ok()?)))
-        .unwrap_or((0, 0)) };
+        quiet.0.unwrap_or_default()
+    } else {
+        string
+            .split_once(':')
+            .and_then(|(h, m)| Some((h.parse().ok()?, m.parse().ok()?)))
+            .unwrap_or((0, 0))
+    };
     let mut minutes: Vec<_> = (0..60).step_by(5).collect();
     if !minutes.contains(&minute) {
         minutes.push(minute);
@@ -274,30 +342,30 @@ pub fn row(spec: &Spec, draft: &Draft, monitors: &[String]) -> PanelField {
         section: spec.section.into(),
         kind: spec.kind.into(),
         value: string.clone().into(),
-        checked: value.as_bool().unwrap_or(false),
+        checked: match spec.kind {
+            "hour" => quiet_on,
+            "shortcut" => !string.is_empty() && (spec.key != "launch_hotkey" || draft.value("launcher_enabled") == true),
+            _ => value.as_bool().unwrap_or(false),
+        },
         selected,
         options: model(options),
         choices: model(choices),
-        minimum: if spec.key == "takeover_secs" { 3 } else { 0 },
-        maximum: if spec.key == "takeover_secs" { 95 } else { 120 },
+        minimum: match spec.key { "takeover_secs" => 3, "notch_solid" => i32::from(*crate::surface::SOLID.start()), _ => 0 },
+        maximum: match spec.key { "takeover_secs" => 95, "notch_solid" => i32::from(*crate::surface::SOLID.end()), _ => 120 },
         number: value.as_i64().unwrap_or(0) as i32,
         hour,
         minute,
+        end_hour,
+        end_minute,
         enabled: match spec.key {
-            "launch_hotkey" => draft.value("launcher_enabled") == true,
+            "toast_when_fullscreen" => draft.value("notifications_inside_notch") != true,
             "dt_glance_kind" => draft.value("dt_glance") == true,
             _ => true,
         },
         error: SharedString::default(),
         first: false,
         last: false,
-        hours: model(
-            (spec.kind == "hour")
-                .then(|| "Off".into())
-                .into_iter()
-                .chain((0..24).map(|h| format!("{h:02}").into()))
-                .collect(),
-        ),
+        hours: model((0..24).map(|h| format!("{h:02}").into()).collect()),
         minutes: model(
             minutes
                 .into_iter()

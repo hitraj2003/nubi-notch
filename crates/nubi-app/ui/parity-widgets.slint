@@ -87,8 +87,11 @@ export component Action inherits Rectangle {
 
 export component Toggle inherits Rectangle { x: 0px; y: 0px;
     out property <bool> has-focus: keys.has-focus;
-    in-out property <bool> checked;
-    callback toggled();
+    // The owner of the value decides it. Setting it here on a click would cut the binding, and
+    // the switch would then miss later changes such as Discard.
+    in property <bool> checked;
+    // The state the user asked for.
+    callback toggled(bool);
     width: 40px; height: 24px; border-radius: 12px;
     background: checked ? Theme.high-contrast || Theme.dark ? Theme.acc : Theme.t1 : Theme.switch-off;
     border-width: keys.has-focus ? 2px : Theme.high-contrast ? 1px : 0px; border-color: keys.has-focus ? Theme.acc : Theme.line;
@@ -99,9 +102,9 @@ export component Toggle inherits Rectangle { x: 0px; y: 0px;
         animate x { duration: Theme.reduced ? 0ms : 200ms; easing: cubic-bezier(0.2,0.9,0.25,1); }
     }
     accessible-role: checkbox; accessible-checked: checked;
-    accessible-action-default => { root.checked = !root.checked; root.toggled(); }
-    touch := TouchArea { width: 100%; height: 100%; mouse-cursor: pointer; clicked => { keys.focus(); root.checked = !root.checked; root.toggled(); } }
-    keys := FocusScope { width: 0px; height: 0px; key-pressed(event) => { if event.text == " " || event.text == "\n" { root.checked = !root.checked; root.toggled(); return accept; } return reject; } }
+    accessible-action-default => { root.toggled(!root.checked); }
+    touch := TouchArea { width: 100%; height: 100%; mouse-cursor: pointer; clicked => { keys.focus(); root.toggled(!root.checked); } }
+    keys := FocusScope { width: 0px; height: 0px; key-pressed(event) => { if event.text == " " || event.text == "\n" { root.toggled(!root.checked); return accept; } return reject; } }
     forward-focus: keys;
 }
 

@@ -432,6 +432,14 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
     }
 }
 
+/// Nubi patch: how often `repaint_all` was asked for.
+static REPAINTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Nubi patch: the next frame of every window is a whole one, for when the system lost what was presented.
+pub fn repaint_all() {
+    REPAINTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// A Renderer that do the rendering in software
 ///
 /// The renderer can remember what items needs to be redrawn from the previous iteration.
@@ -443,6 +451,8 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
 ///     in one single buffer
 pub struct SoftwareRenderer {
     repaint_buffer_type: Cell<RepaintBufferType>,
+    /// Nubi patch: the last `repaint_all` this renderer has followed.
+    repainted: Cell<u32>,
     /// This is the area which was dirty on the previous frame.
     /// Only used if repaint_buffer_type == RepaintBufferType::SwappedBuffers
     prev_frame_dirty: Cell<DirtyRegion>,
@@ -463,6 +473,7 @@ impl Default for SoftwareRenderer {
             rotation: Default::default(),
             rendering_metrics_collector: RenderingMetricsCollector::new("software"),
             repaint_buffer_type: Default::default(),
+            repainted: Default::default(),
             #[cfg(feature = "systemfonts")]
             text_layout_cache: Default::default(),
         }
@@ -560,6 +571,10 @@ impl SoftwareRenderer {
         &self,
         buffer: &mut impl target_pixel_buffer::TargetPixelBuffer,
     ) -> PhysicalRegion {
+        let repaints = REPAINTS.load(core::sync::atomic::Ordering::Relaxed);
+        if self.repainted.replace(repaints) != repaints {
+            self.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        }
         let pixels_per_line = buffer.line_slice(0).len();
         let num_lines = buffer.num_lines();
         let buffer_pixel_count = num_lines * pixels_per_line;
@@ -1598,7 +1613,7 @@ trait ProcessScene {
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
         commands: alloc::vec::Vec<path::Command>,
-        color: PremultipliedRgbaColor,
+        paint: path::Paint,
     );
     #[cfg(feature = "path")]
     fn process_stroked_path(
@@ -1606,7 +1621,7 @@ trait ProcessScene {
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
         commands: alloc::vec::Vec<path::Command>,
-        color: PremultipliedRgbaColor,
+        paint: path::Paint,
         stroke_width: f32,
         stroke_line_cap: i_slint_core::items::LineCap,
         stroke_line_join: i_slint_core::items::LineJoin,
@@ -1997,9 +2012,9 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
         commands: alloc::vec::Vec<path::Command>,
-        color: PremultipliedRgbaColor,
+        paint: path::Paint,
     ) {
-        path::render_filled_path(&commands, &path_geometry, &clip_geometry, color, self.buffer);
+        path::render_filled_path(&commands, &path_geometry, &clip_geometry, paint, self.buffer);
     }
 
     #[cfg(feature = "path")]
@@ -2008,7 +2023,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
         commands: alloc::vec::Vec<path::Command>,
-        color: PremultipliedRgbaColor,
+        paint: path::Paint,
         stroke_width: f32,
         stroke_line_cap: i_slint_core::items::LineCap,
         stroke_line_join: i_slint_core::items::LineJoin,
@@ -2018,7 +2033,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
             &commands,
             &path_geometry,
             &clip_geometry,
-            color,
+            paint,
             stroke_width,
             stroke_line_cap,
             stroke_line_join,
@@ -2168,7 +2183,7 @@ impl ProcessScene for PrepareScene {
         _path_geometry: PhysicalRect,
         _clip_geometry: PhysicalRect,
         _commands: alloc::vec::Vec<path::Command>,
-        _color: PremultipliedRgbaColor,
+        _paint: path::Paint,
     ) {
         // Path rendering is not supported in line-by-line mode (PrepareScene/render_by_line)
         // Only works with buffer-based rendering (RenderToBuffer)
@@ -2180,7 +2195,7 @@ impl ProcessScene for PrepareScene {
         _path_geometry: PhysicalRect,
         _clip_geometry: PhysicalRect,
         _commands: alloc::vec::Vec<path::Command>,
-        _color: PremultipliedRgbaColor,
+        _paint: path::Paint,
         _stroke_width: f32,
         _stroke_line_cap: i_slint_core::items::LineCap,
         _stroke_line_join: i_slint_core::items::LineJoin,
@@ -2608,6 +2623,16 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
     }
 
     /// Returns the color, mixed with the current_state's alpha
+    /// Nubi patch: a path keeps its linear gradient. `None` when there is nothing to see.
+    #[cfg(feature = "path")]
+    fn path_paint(&self, brush: &Brush, geometry: &PhysicalRect) -> Option<path::Paint> {
+        if let Brush::LinearGradient(gradient) = brush {
+            return Some(path::Paint::Linear(path::LinearPaint::new(gradient, geometry, |color| self.alpha_color(color))));
+        }
+        let color = self.alpha_color(brush.color());
+        (color.alpha() > 0).then(|| path::Paint::Color(color.into()))
+    }
+
     fn alpha_color(&self, color: Color) -> Color {
         if self.current_state.alpha < 1.0 {
             Color::from_argb_u8(
@@ -3021,13 +3046,12 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
         // Draw fill if specified
         let fill_brush = path.fill();
         if !fill_brush.is_transparent() {
-            let fill_color = self.alpha_color(fill_brush.color());
-            if fill_color.alpha() > 0 {
+            if let Some(paint) = self.path_paint(&fill_brush, &physical_geom) {
                 self.processor.process_filled_path(
                     physical_geom,
                     clipped_geom,
                     zeno_commands.clone(),
-                    fill_color.into(),
+                    paint,
                 );
             }
         }
@@ -3036,8 +3060,7 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
         let stroke_brush = path.stroke();
         let stroke_width = path.stroke_width();
         if !stroke_brush.is_transparent() && stroke_width.get() > 0.0 {
-            let stroke_color = self.alpha_color(stroke_brush.color());
-            if stroke_color.alpha() > 0 {
+            if let Some(paint) = self.path_paint(&stroke_brush, &physical_geom) {
                 let physical_stroke_width = (stroke_width.cast() * self.scale_factor).get();
                 let stroke_line_cap = path.stroke_line_cap();
                 let stroke_line_join = path.stroke_line_join();
@@ -3046,7 +3069,7 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
                     physical_geom,
                     clipped_geom,
                     zeno_commands,
-                    stroke_color.into(),
+                    paint,
                     physical_stroke_width,
                     stroke_line_cap,
                     stroke_line_join,

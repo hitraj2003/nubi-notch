@@ -1,203 +1,104 @@
+// Agent surfaces: requests, sessions, usage, DeskTime and the toast. Rules: docs/design-language.md.
 import { Theme } from "theme.slint";
-import { ProviderMark, SourceIcon, Hint } from "parity-widgets.slint";
-import { ControlGlyph } from "icons.slint";
-import { NotchData, NotchRequest, NotchSession } from "notch-data.slint";
+import { ProviderMark, Arc } from "parity-widgets.slint";
+import { Kit, Glyph, Press, Divider, Quiet } from "kit.slint";
+import { NotchData, NotchRequest, RequestOption, NotchProvider, UsageStory, DeskSection } from "notch-data.slint";
 
+// Shared by the agent tabs and the closed notch.
+export global Agents {
+    // A limit is quiet until it runs low: amber from 80% used, red from 95%.
+    public pure function limit(percent: float, calm: color) -> color { return percent >= 95 ? Theme.notch-bad : percent >= 80 ? Theme.warn : calm; }
+    in-out property <string> clicked-id;
+    in-out property <duration> clicked-at;
+    // An answered request leaves and the next one slides under the pointer. The second half of a
+    // double click must not answer that one too.
+    public function meant(id: string) -> bool {
+        if id == "" { return true; } // A button of no request must not wipe the memory of an answer.
+        if id != "" && root.clicked-id != "" && root.clicked-id != id && animation-tick() - root.clicked-at < 400ms { return false; }
+        root.clicked-id = id; root.clicked-at = animation-tick(); return true;
+    }
+    // The same for the sessions under the requests: they move up when a request is answered.
+    public function settled() -> bool { return root.clicked-id == "" || animation-tick() - root.clicked-at >= 400ms; }
+}
+
+// The kit's Chip and Round, plus what a request needs from its controls: focus holds the
+// request's clock and scrolls the pane. Focus events keep their order; `changed` handlers do not.
 export component NotchButton inherits Rectangle {
     in property <string> text;
-    // Lucide glyph drawn instead of the text label (Kokonut icon set).
+    // Drawn in place of the words. `text` stays the screen reader name.
     in property <string> glyph;
     in property <bool> primary;
     in property <bool> quiet;
-    in property <bool> subtitle;
+    in property <bool> link;
     in property <bool> enabled: true;
     in property <string> hint;
     in property <string> hold-id;
-    in property <int> shortcut-index: -1;
+    in property <length> least;
     out property <bool> has-focus: keys.has-focus;
     callback clicked();
-    width: label.preferred-width + (root.subtitle ? 0px : 32px); height: 28px; border-radius: 14px;
-    background: root.subtitle ? transparent : root.primary ? (touch.pressed ? Theme.notch-action.darker(0.12) : touch.has-hover ? Theme.notch-action-hover : Theme.notch-action)
-        : touch.pressed ? Theme.notch-ink-14 : touch.has-hover ? Theme.row-hover : root.quiet ? transparent : Theme.notch-ink-12;
-    animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
-    border-width: keys.has-focus || (root.shortcut-index >= 0 && NotchData.keyboard-request == root.hold-id && NotchData.keyboard-option == root.shortcut-index) ? Theme.pixel * 2 : Theme.high-contrast && !root.subtitle ? Theme.pixel : 0px; border-color: Theme.ink-3;
-    accessible-role: button; accessible-label: root.hint == "" ? root.text : root.hint; accessible-description: root.hint;
+    private property <bool> hot: root.enabled && (touch.has-hover || (keys.has-focus && Kit.keys));
+    private property <color> ink: root.primary ? Theme.notch-action-ink : root.link || root.glyph != "" ? (root.hot ? Theme.ink : Theme.ink-2) : Theme.ink;
+    width: root.glyph != "" ? 32px : root.link ? label.preferred-width + 1px : max(root.least, label.preferred-width + 32px);
+    height: root.link ? label.preferred-height : 32px; border-radius: self.height / 2; // Hit target.
+    background: root.link ? transparent
+        : root.primary ? (touch.has-hover ? Theme.notch-action-hover : Theme.notch-action)
+        : touch.has-hover ? Theme.ctl-tile-press : root.quiet || root.glyph != "" ? transparent : Theme.ctl-tile;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    transform-scale: touch.pressed && !Theme.reduced ? 0.94 : 1;
+    animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
+    border-width: keys.has-focus && Kit.keys && !root.link ? Theme.pixel * 2 : Theme.high-contrast && !root.link && !root.quiet && root.glyph == "" ? Theme.pixel : 0px;
+    border-color: keys.has-focus && Kit.keys ? Theme.info : Theme.ink;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button; accessible-label: root.text == "" ? root.hint : root.text; accessible-description: root.hint;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    opacity: root.enabled ? 1 : 0.5;
-    if root.glyph != "" : ControlGlyph { width: 12px; height: 12px; name: root.glyph; ink: touch.has-hover ? Theme.ink : Theme.ink-2; }
-    label := Text { visible: root.glyph == ""; x: root.subtitle ? Theme.align(0px, parent.absolute-position.x) : 0px; y: root.subtitle ? Theme.align(0px, parent.absolute-position.y) : 0px; width: 100%; height: 100%; text: root.text;
-        color: root.subtitle ? (touch.has-hover ? Theme.ink : Theme.ink-3) : root.primary ? Theme.notch-action-ink : Theme.ink; font-family: root.subtitle ? Theme.font : Theme.semibold;
-        font-size: Theme.snap(12px); font-weight: root.subtitle ? Theme.notch-body-weight : 600; letter-spacing: root.subtitle ? Theme.notch-body-spacing : 0px; overflow: elide; vertical-alignment: root.subtitle ? top : center; horizontal-alignment: root.subtitle ? left : center; }
-    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { NotchData.focus-input(); keys.focus(); root.clicked(); } }
-    keys := FocusScope { width: 0px; height: 0px; enabled: root.enabled; key-pressed(event) => {
-        if event.text == " " || event.text == "\n" { root.clicked(); return accept; } return reject;
-    }
+    if root.glyph != "" : Glyph { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: min(14px, root.width - 6px); height: self.width; name: root.glyph; ink: root.ink; }
+    label := Text { visible: root.glyph == ""; x: 0px; y: 0px; width: 100%; height: 100%; text: root.text; color: root.ink; overflow: elide;
+        font-family: root.link ? Theme.font : Theme.semibold; font-weight: root.link ? 400 : 600; font-size: 12px;
+        horizontal-alignment: root.link ? left : center; vertical-alignment: center; }
+    if root.link : Rectangle { x: 0px; y: parent.height - Theme.pixel; width: 100%; height: Theme.pixel; background: keys.has-focus && Kit.keys ? Theme.info : root.ink; opacity: root.hot ? 1 : 0.4; }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { if !Agents.meant(root.hold-id) { return; } NotchData.focus-input(); keys.focus(); root.clicked(); } }
+    keys := FocusScope { width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => { if event.text == " " || event.text == "\n" { root.clicked(); return accept; } return reject; }
         focus-gained => { NotchData.keyboard-request = ""; NotchData.focus-y = root.absolute-position.y; if root.hold-id != "" { NotchData.focused-request = root.hold-id; } }
         focus-lost => { if NotchData.focused-request == root.hold-id { NotchData.focused-request = ""; } }
     }
     forward-focus: keys;
-    Hint { x: 0px; y: -32px; active: touch.has-hover || keys.has-focus; text: root.hint; }
-}
-
-export component Equalizer inherits Rectangle {
-    in property <string> provider;
-    in property <float> phase;
-    width: 10px; height: 12px;
-    for i in [0,1,2] : Rectangle {
-        x: Theme.snap(i * 4px); width: Theme.snap(2px);
-        height: Theme.reduced ? 8px : NotchData.equalizer-height(root.phase, i) * 1px;
-        y: 12px - self.height; border-radius: 1px;
-        background: root.provider == "claude" ? Theme.claude : Theme.codex;
+    private property <bool> hinting: root.hint != "" && root.hot;
+    changed hinting => {
+        if root.hinting { Kit.tip = root.hint; Kit.tip-x = root.absolute-position.x; Kit.tip-y = root.absolute-position.y; Kit.tip-height = root.height; }
+        else if Kit.tip == root.hint { Kit.tip = ""; }
     }
 }
 
-export component LiveSessionRow inherits Rectangle {
-    in property <NotchSession> session;
-    in property <float> phase;
-    in property <bool> side;
-    private property <string> restore: NotchData.restore-session;
-    changed restore => { if root.restore == root.session.key { keys.focus(); } }
-    height: 40px + (session.error == "" ? 0px : 32px);
-    border-width: keys.has-focus ? Theme.pixel * 2 : 0px; border-color: Theme.ink-3;
-    border-radius: 12px; background: touch.has-hover ? Theme.row : transparent;
-    ProviderMark { x: 10px; y: 12px; provider: root.session.provider; }
+// A name: which agent, which session, which provider.
+component Name inherits Text { color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: Theme.body-size; vertical-alignment: center; overflow: elide; }
 
-
-    Text { x: Theme.align(root.side ? 36px : 38px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y) + Theme.notch-session-y; width: max(0px, root.width - status.width - (root.side ? 142px : 202px)); height: Theme.snap(40px);
-        letter-spacing: Theme.notch-name-spacing; text: root.session.name; color: Theme.ink; font-size: Theme.snap(13px); font-family: Theme.semibold; font-weight: Theme.notch-title-weight;
-        overflow: elide; vertical-alignment: center; }
-    status := Rectangle { x: root.width - self.width - (root.side ? 96px : 152px); y: 0px; height: 40px;
-        width: min(status-measure.preferred-width + (root.session.working ? 16px : 12px), max(0px, root.width - (root.side ? 142px : 202px)));
-        if root.session.working : Equalizer { x: 0px; y: 14px; provider: root.session.provider; phase: root.phase; }
-        if !root.session.working : Rectangle { x: 0px; y: 17px; width: 6px; height: 6px; border-radius: 3px;
-            background: root.session.attention ? Theme.warn : root.session.state == "Done" ? Theme.ok : Theme.ink-3; }
-        status-measure := Text { visible: false; text: root.session.state; font-size: root.side ? 11px : 12px; }
-        status-ink-measure := Text { visible: false; text: root.session.state;
-            font-size: Theme.snap(root.side ? 11px : 12px); font-weight: Theme.notch-state-weight + (root.side ? 200 : 0);
-            letter-spacing: Theme.notch-state-spacing; }
-
-
-        status-label := Text { letter-spacing: Theme.notch-state-spacing; x: Theme.align(root.session.working ? 16px : 12px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y) + Theme.notch-state-y; width: (parent.width - (root.session.working ? 16px : 12px)) *
-                (status-measure.preferred-width + (root.session.working ? 16px : 12px) > parent.width ? min(1, status-ink-measure.preferred-width / max(1px, status-measure.preferred-width)) : 1);
-            height: Theme.snap(40px); text: root.session.state;
-            wrap: word-wrap; color: Theme.ink-2; font-size: Theme.snap(root.side ? 11px : 12px); font-weight: Theme.notch-state-weight + (root.side ? 200 : 0); vertical-alignment: center; }
+// An empty state says what will fill it.
+export component Empty inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    height: words.preferred-height;
+    words := VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; padding-top: 12px; padding-bottom: 12px; spacing: 4px;
+        Text { text: root.title; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: Theme.body-size; horizontal-alignment: center; wrap: word-wrap; }
+        Quiet { text: root.detail; horizontal-alignment: center; wrap: word-wrap; }
     }
-    if !root.side : Text { x: Theme.align(root.width - 140px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y); width: 40px; height: Theme.snap(40px); text: root.session.context;
-        color: Theme.ink-3; font-family: Theme.num; font-size: Theme.snap(11px); font-weight: Theme.notch-small-number-weight; vertical-alignment: center; horizontal-alignment: right; }
-    Text { x: Theme.align(root.width - (root.side ? 86px : 88px), parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y); width: 52px; height: Theme.snap(40px); text: root.session.ago;
-        color: Theme.ink-3; font-family: Theme.num; font-size: Theme.snap(11px); font-weight: Theme.notch-small-number-weight; vertical-alignment: center; horizontal-alignment: right; }
-    ControlGlyph { x: Theme.align(root.width - 24px, parent.absolute-position.x); y: Theme.align((Theme.snap(40px) - 14px) / 2, parent.absolute-position.y);
-        name: "next"; ink: Theme.ink-3; opacity: touch.has-hover ? 1 : 0; animate opacity { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; } }
-    if root.session.error != "" : Text { x: Theme.align(8px, parent.absolute-position.x); y: Theme.align(40px, parent.absolute-position.y); width: parent.width - 16px; height: Theme.snap(32px);
-        text: root.session.error; color: Theme.bad; font-size: 12px; wrap: word-wrap; }
-    touch := TouchArea { mouse-cursor: pointer;
-        clicked => { keys.focus(); NotchData.terminal(root.session.key); }
-        pointer-event(event) => { if event.kind == down && event.button == right { keys.focus(); NotchData.session-menu(root.session.key); } }
-    }
-    keys := FocusScope { width: 0px; height: 0px; focus-gained => { NotchData.focus-y = root.absolute-position.y; }
-        key-pressed(event) => {
-        if event.text == Key.Menu || (event.modifiers.shift && event.text == Key.F10) { NotchData.session-menu(root.session.key); return accept; }
-        if event.text == "\n" || event.text == " " { NotchData.terminal(root.session.key); return accept; } return reject;
-    } }
-    forward-focus: keys;
-    accessible-role: button; accessible-label: root.session.name + ", " + root.session.state;
-    accessible-action-default => { NotchData.terminal(root.session.key); }
-    // No hover tooltip: it covered the session title (owner, 2026-11-28). The hover
-    // chevron and the accessible description say the row opens the terminal.
-    accessible-description: "Open terminal";
 }
 
-export component QuestionBody inherits Rectangle {
-    in property <NotchRequest> request;
-    private property <string> draft-text: root.request.custom;
-    changed draft-text => { other.text = root.draft-text; }
-    private property <int> step: root.request.question-index;
-    // Wait until the previous option delegates have released their focus.
-    changed step => { if root.step > 0 && root.request.options.length == 0 { focus-next.start(); } }
-    focus-next := Timer { interval: 0ms; running: false;
-        triggered => { self.stop(); if root.request.question && root.step > 0 && root.request.options.length == 0 { other.focus(); } }
-    }
-    height: question-layout.preferred-height;
-            question-layout := VerticalLayout { width: parent.width; spacing: 8px;
-                VerticalLayout { spacing: 4px; height: self.preferred-height;
-                    if root.request.step != "" : Text { text: root.request.step; color: Theme.ink-3; font-size: 11px; vertical-stretch: 0; wrap: word-wrap; }
-                    Text { text: root.request.prompt; wrap: word-wrap; color: Theme.ink; font-size: 13px; vertical-stretch: 0; }
-                }
-                for option[index] in root.request.options : Rectangle {
-                    private property <int> step: root.request.question-index;
-                    private property <bool> keyboard-current: NotchData.keyboard-request == root.request.id && NotchData.keyboard-option == index;
-                    changed keyboard-current => { if self.keyboard-current { NotchData.focus-y = option-touch.absolute-position.y; } }
-                    changed step => { if self.step > 0 && index == 0 { option-key.focus(); } }
-                    height: max(44px, option-labels.preferred-height + 16px); border-radius: 10px;
-                    background: option.selected || option-touch.has-hover || (NotchData.keyboard-request == root.request.id && NotchData.keyboard-option == index) ? Theme.row-hover : Theme.notch-ink-5;
-                    border-width: option.selected || option-key.has-focus ? Theme.pixel : 0px;
-                    border-color: option-key.has-focus ? Theme.ink-3 : root.request.provider == "claude" ? Theme.claude : Theme.codex;
-                    Text { x: 12px; y: 0px; width: 14px; height: parent.height; text: index + 1; color: Theme.ink-3;
-                        font-family: Theme.num; font-size: 11px; vertical-alignment: center; }
-                    option-labels := VerticalLayout { x: 36px; y: (parent.height - self.height) / 2; width: parent.width - 48px; height: self.preferred-height; spacing: 2px;
-                        Text { text: option.label; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 12px; wrap: word-wrap; }
-                        if option.description != "" : Text { text: option.description; color: Theme.ink-3; font-size: 11px; wrap: word-wrap; }
-                    }
-                    option-touch := TouchArea { mouse-cursor: pointer; clicked => { NotchData.focus-input(); option-key.focus(); NotchData.choose(root.request.id, index); } }
-                    option-key := FocusScope { width: 0px; height: 0px; key-pressed(event) => {
-                        if event.text == " " { NotchData.select-option(root.request.id, index); return accept; }
-                        if event.text == "\n" { if root.request.can-submit { NotchData.submit(root.request.id); } return accept; } return reject;
-                    }
-                        focus-gained => { NotchData.keyboard-request = ""; NotchData.keyboard-option = index; NotchData.focus-y = option-touch.absolute-position.y; NotchData.focused-request = root.request.id; }
-                        focus-lost => { if NotchData.focused-request == root.request.id { NotchData.focused-request = ""; } }
-                    }
-                    accessible-role: button; accessible-label: option.label + ". " + option.description;
-                    accessible-checkable: true; accessible-checked: option.selected;
-                    accessible-action-default => { NotchData.choose(root.request.id, index); }
-                }
-                Rectangle { height: min(answer-measure.preferred-height, answer-line.preferred-height * 5) + 16px; border-radius: 10px; background: Theme.notch-ink-5;
-                    // The editor grows to five measured lines, then scrolls.
-                    answer-line := Text { visible: false; text: "M"; font-size: 12px; }
-                    answer-measure := Text { visible: false; width: parent.width - 24px; text: other.text + "\u{200b}"; wrap: char-wrap; font-size: 12px; }
-                    border-width: other.has-focus ? Theme.pixel : 0px; border-color: Theme.ink-3;
-                    answer-keys := FocusScope { width: parent.width; height: parent.height; focus-on-tab-navigation: false;
-                        capture-key-pressed(event) => {
-                            if event.text == "\n" && !event.modifiers.shift && other.preedit-text == "" {
-                                if other.text != "" {
-                                    NotchData.submit-custom(root.request.id, other.text);
-                                    other.text = "";
-                                }
-                                return accept;
-                            }
-                            return reject;
-                        }
-                        Text { x: 12px; y: 0px; height: 32px; text: "Other answer"; visible: other.text == "" && other.preedit-text == ""; color: Theme.ink-3; font-size: 12px; vertical-alignment: center; }
-                        answer-scroll := Flickable { x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px;
-                            content-width: self.width; content-height: max(self.height, answer-measure.preferred-height);
-                            other := TextInput { width: answer-scroll.width; height: max(answer-scroll.height, answer-measure.preferred-height);
-                                single-line: false; wrap: char-wrap;
-                                text: root.request.custom; color: Theme.ink; font-size: 12px; vertical-alignment: top;
-                                cursor-position-changed(cpos) => {
-                                    if cpos.y < -answer-scroll.content-y { answer-scroll.content-y = -cpos.y; }
-                                    else if cpos.y + answer-line.preferred-height > -answer-scroll.content-y + answer-scroll.height {
-                                        answer-scroll.content-y = min(0px, answer-scroll.height - cpos.y - answer-line.preferred-height);
-                                    }
-                                }
-                                accessible-label: "Your answer: " + root.request.prompt;
-                                edited => { NotchData.custom(root.request.id, self.text); }
-                                changed has-focus => { NotchData.input-focused = self.has-focus;
-                                    if self.has-focus { NotchData.focus-y = self.absolute-position.y; NotchData.focused-request = root.request.id; NotchData.focus-input(); }
-                                    else if NotchData.focused-request == root.request.id { NotchData.focused-request = ""; }
-                                }
-                            }
-                        }
-                    }
-                }
-                if root.request.multi || root.request.full : HorizontalLayout { height: 28px; spacing: 6px;
-                    if root.request.multi : NotchButton { hold-id: root.request.id; text: "Done"; enabled: root.request.can-submit; clicked => { NotchData.submit(root.request.id); } }
-                    if root.request.full : NotchButton { hold-id: root.request.id; text: "Answer in terminal"; quiet: true; clicked => { NotchData.answer(root.request.id, "skip"); } }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.request.full && !root.request.side : NotchButton { hold-id: root.request.id; text: "Open terminal"; quiet: true; clicked => { NotchData.terminal(root.request.session-key); } }
-                }
-                if root.request.full && root.request.side : NotchButton { hold-id: root.request.id; text: "Open terminal"; quiet: true; clicked => { NotchData.terminal(root.request.session-key); } }
-            }
-        }
+// Share of a limit. `pace` marks where it should be by now.
+component Meter inherits Rectangle {
+    in property <float> percent;
+    in property <float> pace: -1;
+    in property <color> ink: Theme.ink;
+    private property <float> shown: root.percent;
+    animate shown { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
+    height: 4px; border-radius: 2px; background: Theme.track; min-width: 0px; preferred-width: 0px;
+    border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
+    Rectangle { x: 0px; y: 0px; width: root.percent <= 0 ? 0px : max(4px, Theme.snap(parent.width * clamp(root.shown, 0, 100) / 100)); height: 100%; border-radius: 2px; background: root.ink; }
+    if root.pace >= 0 : Rectangle { x: Theme.snap((parent.width - 2px) * clamp(root.pace, 0, 100) / 100); y: -3px; width: Theme.snap(2px); height: 10px; border-radius: 1px; background: Theme.ink-2; }
+}
+
+// ---- Requests ----
 
 component SummaryHover inherits TouchArea {
     in property <string> text;
@@ -217,27 +118,186 @@ export component NotchTip inherits Rectangle {
     changed text => { root.shown = false; }
     Timer { interval: 450ms; running: root.active && !root.shown; triggered => { root.shown = true; } }
     visible: root.active && root.shown && root.text != "";
-    width: min(280px, measure.preferred-width + 16px); height: min(200px, tip-label.preferred-height + 12px); clip: true;
-    border-radius: 8px; border-width: Theme.pixel; border-color: Theme.line-2; background: Theme.dark ? Theme.card-3 : Theme.card;
+    width: min(280px, measure.preferred-width + 20px); height: min(200px, tip-label.preferred-height + 14px); clip: true;
+    border-radius: 10px; border-width: Theme.pixel; border-color: Theme.line-2; background: Theme.dark ? Theme.card-3 : Theme.card;
     measure := Text { visible: false; text: root.text; font-size: 12px; }
-    tip-label := Text { x: 8px; y: 6px; width: parent.width - 16px; text: root.text; wrap: word-wrap;
+    tip-label := Text { x: 10px; y: 7px; width: parent.width - 20px; text: root.text; wrap: word-wrap;
         color: Theme.ink; font-family: Theme.font; font-size: 12px; }
 }
 
-// Shared two-line permission/update row. Explicit geometry keeps the visible
-// controls, scroll extent and native hit-test shape identical in every phase.
-component CompactNoticeRow inherits Rectangle {
+// The exact command. Nothing of it may be hidden without saying so: a very long one is cut at ten
+// lines, so Allow stays in view, with a button that shows the rest.
+component Command inherits Rectangle {
+    in property <string> text;
+    in property <string> hold-id;
+    in property <length> big: 15px;
+    private property <bool> open;
+    private property <bool> copied;
+    // Short commands are set larger.
+    private property <bool> small: large.preferred-height > line-large.preferred-height * 3.5;
+    private property <length> size: Theme.snap(root.small ? 13px : root.big);
+    private property <length> room: root.width - 40px;
+    private property <length> cap: line.preferred-height * 10;
+    private property <bool> long: full.preferred-height > root.cap + 1px;
+    large := Text { visible: false; width: root.room; text: root.text; wrap: word-wrap; font-family: Theme.mono; font-size: Theme.snap(root.big); }
+    line-large := Text { visible: false; text: "M"; font-family: Theme.mono; font-size: Theme.snap(root.big); }
+    full := Text { visible: false; width: root.room; text: root.text; wrap: word-wrap; font-family: Theme.mono; font-size: root.size; }
+    line := Text { visible: false; text: "M"; font-family: Theme.mono; font-size: root.size; }
+    words := Text { x: 0px; y: 0px; width: root.room; height: root.long && !root.open ? root.cap : full.preferred-height;
+        text: root.text; wrap: word-wrap; overflow: elide; color: Theme.ink; font-family: Theme.mono; font-size: root.size; }
+    height: words.height + (root.long ? 40px : 0px);
+    clipboard := TextInput { visible: false; read-only: true; text: root.text; }
+    Timer { interval: 1500ms; running: root.copied; triggered => { root.copied = false; } }
+    NotchButton { x: parent.width - 32px; y: (line.preferred-height - 32px) / 2; hold-id: root.hold-id; text: "Copy"; hint: root.copied ? "Copied" : "Copy command"; glyph: root.copied ? "check" : "copy";
+        clicked => { clipboard.select-all(); clipboard.copy(); clipboard.clear-selection(); root.copied = true; } }
+    if root.long : NotchButton { x: 0px; y: words.height + 8px; hold-id: root.hold-id;
+        text: root.open ? "Show less" : "Show all " + round(full.preferred-height / line.preferred-height) + " lines"; clicked => { root.open = !root.open; } }
+}
+
+// One answer. In columns the number goes: the words need the room.
+component Choice inherits Rectangle {
+    in property <NotchRequest> request;
+    in property <RequestOption> option;
+    in property <int> index;
+    in property <length> lead: 36px;
+    out property <length> need: max(40px, option-labels.height + 18px); // Hit target.
+    private property <int> step: root.request.question-index;
+    private property <bool> keyboard-current: NotchData.keyboard-request == root.request.id && NotchData.keyboard-option == root.index;
+    changed keyboard-current => { if root.keyboard-current { NotchData.focus-y = option-touch.absolute-position.y; } }
+    changed step => { if root.step > 0 && root.index == 0 { option-key.focus(); } }
+    private property <color> ink: root.option.selected ? Theme.ctl-on-ink : Theme.ink;
+    border-radius: 14px;
+    background: root.option.selected ? Theme.ctl-on : option-touch.has-hover || root.keyboard-current ? Theme.ctl-tile-press : Theme.ctl-tile;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    transform-scale: option-touch.pressed && !Theme.reduced ? 0.98 : 1;
+    animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
+    border-width: (option-key.has-focus && Kit.keys) || root.keyboard-current ? Theme.pixel * 2 : Theme.high-contrast ? Theme.pixel : 0px;
+    border-color: (option-key.has-focus && Kit.keys) || root.keyboard-current ? Theme.info : Theme.ink;
+    Text { x: 14px; y: 0px; width: 14px; height: parent.height; visible: root.lead > 14px; text: root.index + 1; color: root.ink; opacity: 0.6;
+        font-family: Theme.num; font-size: 12px; vertical-alignment: center; }
+    // Placed by hand: a layout measures wrapped text in a repeated row without its width.
+    option-labels := Rectangle { x: root.lead; y: (parent.height - self.height) / 2; width: parent.width - root.lead - (root.option.selected ? 40px : 14px);
+        height: option-name.preferred-height + (root.option.description == "" ? 0px : 1px + option-detail.preferred-height);
+        option-name := Text { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: root.option.label; color: root.ink; font-family: Theme.semibold; font-weight: 600; font-size: Theme.body-size; wrap: word-wrap; }
+        option-detail := Text { visible: root.option.description != ""; x: 0px; y: option-name.preferred-height + 1px; width: parent.width; height: self.preferred-height; text: root.option.description; color: root.ink; opacity: Theme.high-contrast ? 1 : 0.68; font-size: 12px; wrap: word-wrap; }
+    }
+    if root.option.selected : Glyph { x: parent.width - 30px; y: (parent.height - self.height) / 2; name: "check"; ink: root.ink; stroke-width: 2px; }
+    option-touch := TouchArea { mouse-cursor: pointer; clicked => { if !Agents.meant(root.request.id) { return; } NotchData.focus-input(); option-key.focus(); NotchData.choose(root.request.id, root.index); } }
+    option-key := FocusScope { width: 0px; height: 0px; key-pressed(event) => {
+        if event.text == " " { NotchData.select-option(root.request.id, root.index); return accept; }
+        if event.text == "\n" { if root.request.can-submit { NotchData.submit(root.request.id); } return accept; } return reject;
+    }
+        focus-gained => { NotchData.keyboard-request = ""; NotchData.keyboard-option = root.index; NotchData.focus-y = option-touch.absolute-position.y; NotchData.focused-request = root.request.id; }
+        focus-lost => { if NotchData.focused-request == root.request.id { NotchData.focused-request = ""; } }
+    }
+    accessible-role: button; accessible-label: root.option.label + ". " + root.option.description;
+    accessible-checkable: true; accessible-checked: root.option.selected;
+    accessible-action-default => { NotchData.choose(root.request.id, root.index); }
+}
+
+component QuestionBody inherits Rectangle {
+    in property <NotchRequest> request;
+    in property <bool> large;
+    private property <int> columns: !root.large || root.request.side || root.request.options.length < 2 ? 1 : root.request.options.length == 4 ? 2 : min(3, root.request.options.length);
+    // The size of the answer grid, set only when it really changes. Bound to the request, the grid would be
+    // built again at every tick of the countdown, and the answer under the pointer or the keyboard with it.
+    private property <int> need-lines: ceil(root.request.options.length / root.columns);
+    private property <int> need-across: root.columns;
+    private property <int> lines;
+    private property <int> across;
+    changed need-lines => { root.lines = root.need-lines; }
+    changed need-across => { root.across = root.need-across; }
+    init => { root.lines = root.need-lines; root.across = root.need-across; }
+    private property <string> draft-text: root.request.custom;
+    changed draft-text => { other.text = root.draft-text; }
+    private property <int> step: root.request.question-index;
+    // Wait until the previous option delegates have released their focus.
+    changed step => { if root.step > 0 && root.request.options.length == 0 { focus-next.start(); } }
+    focus-next := Timer { interval: 0ms; running: false;
+        triggered => { self.stop(); if root.request.question && root.step > 0 && root.request.options.length == 0 { other.focus(); } }
+    }
+    height: question-layout.preferred-height;
+    question-layout := VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 12px;
+        VerticalLayout { spacing: 4px;
+            if root.request.step != "" : Text { text: root.request.step; color: Theme.ink-2; font-size: 11px; vertical-stretch: 0; wrap: word-wrap; }
+            Text { text: root.request.prompt; wrap: word-wrap; color: Theme.ink; font-family: Theme.semibold; font-weight: root.large ? 500 : 600; font-size: root.large ? (root.request.side ? 18px : 21px) : 15px; vertical-stretch: 0; }
+        }
+        VerticalLayout { spacing: 6px;
+            if root.columns == 1 : VerticalLayout { spacing: 6px;
+                for option[index] in root.request.options : Rectangle { height: only.need; only := Choice { x: 0px; y: 0px; width: 100%; height: 100%; request: root.request; option: option; index: index; } }
+            }
+            // Side by side, each line as high as its longest answer.
+            if root.columns > 1 : VerticalLayout { spacing: 6px;
+                for line in root.lines : HorizontalLayout { spacing: 6px;
+                    for place in root.across : Rectangle { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
+                        private property <int> index: line * root.columns + place;
+                        private property <bool> used: self.index < root.request.options.length;
+                        min-height: self.used ? cell.need : 0px;
+                        cell := Choice { visible: parent.used; x: 0px; y: 0px; width: (root.width - (root.columns - 1) * 6px) / root.columns; height: parent.height; lead: 14px; request: root.request; option: root.request.options[parent.index]; index: parent.index; }
+                    }
+                }
+            }
+            Rectangle { height: min(answer-measure.preferred-height, answer-line.preferred-height * 5) + 22px; border-radius: 14px;
+                background: other.has-focus ? Theme.ctl-tile : Theme.row; animate background { duration: Theme.reduced ? 0ms : 180ms; }
+                border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
+                // The editor grows to five measured lines, then scrolls.
+                answer-line := Text { visible: false; text: "M"; font-size: Theme.body-size; }
+                answer-measure := Text { visible: false; width: parent.width - 28px; text: other.text + "\u{200b}"; wrap: char-wrap; font-size: Theme.body-size; }
+                answer-keys := FocusScope { width: parent.width; height: parent.height; focus-on-tab-navigation: false;
+                    capture-key-pressed(event) => {
+                        if event.text == "\n" && !event.modifiers.shift && other.preedit-text == "" {
+                            if other.text != "" {
+                                NotchData.submit-custom(root.request.id, other.text);
+                                other.text = "";
+                            }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    Text { x: 14px; y: 11px; text: root.request.options.length == 0 ? "Type your answer" : "Another answer"; visible: other.text == "" && other.preedit-text == ""; color: Theme.ink-3; font-size: Theme.body-size; }
+                    answer-scroll := Flickable { x: 14px; y: 11px; width: parent.width - 28px; height: parent.height - 22px;
+                        content-width: self.width; content-height: max(self.height, answer-measure.preferred-height);
+                        other := TextInput { width: answer-scroll.width; height: max(answer-scroll.height, answer-measure.preferred-height);
+                            single-line: false; wrap: char-wrap;
+                            text: root.request.custom; color: Theme.ink; font-size: Theme.body-size; vertical-alignment: top;
+                            cursor-position-changed(cpos) => {
+                                if cpos.y < -answer-scroll.content-y { answer-scroll.content-y = -cpos.y; }
+                                else if cpos.y + answer-line.preferred-height > -answer-scroll.content-y + answer-scroll.height {
+                                    answer-scroll.content-y = min(0px, answer-scroll.height - cpos.y - answer-line.preferred-height);
+                                }
+                            }
+                            accessible-label: "Your answer: " + root.request.prompt;
+                            edited => { NotchData.custom(root.request.id, self.text); }
+                            changed has-focus => { NotchData.input-focused = self.has-focus;
+                                if self.has-focus { NotchData.focus-y = self.absolute-position.y; NotchData.focused-request = root.request.id; NotchData.focus-input(); }
+                                else if NotchData.focused-request == root.request.id { NotchData.focused-request = ""; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.request.multi || root.request.full : HorizontalLayout { height: 32px; spacing: 6px;
+            if root.request.multi : NotchButton { hold-id: root.request.id; text: "Done"; primary: true; least: 80px; enabled: root.request.can-submit; clicked => { NotchData.submit(root.request.id); } }
+            if root.request.full : NotchButton { hold-id: root.request.id; text: "Answer in terminal"; clicked => { NotchData.answer(root.request.id, "skip"); } }
+            Rectangle { horizontal-stretch: 1; }
+            if root.request.full : NotchButton { hold-id: root.request.id; text: "Open terminal"; hint: root.request.side ? "Open terminal" : ""; glyph: root.request.side ? "out" : ""; quiet: true; clicked => { NotchData.terminal(root.request.session-key); } }
+        }
+    }
+}
+
+// Something to know, with up to two answers. Narrow edges put the answers on a line of their own.
+component NoticeRow inherits Rectangle {
     in property <image> icon;
     in property <color> icon-color: transparent;
-    in property <bool> colorize-icon;
+    in property <length> icon-size: 16px;
+    in property <bool> stacked;
     in property <string> title;
-    in property <string> title-tip;
-    // Commands stay monospace; plain notices use the UI title face.
-    in property <bool> title-mono: true;
+    in property <string> tip;
+    in property <string> detail;
+    in property <bool> detail-link;
+    in property <bool> detail-error;
     in property <string> meta;
-    in property <string> subtitle;
-    in property <bool> subtitle-link;
-    in property <bool> subtitle-error;
     in property <string> primary-text;
     in property <string> secondary-text;
     in property <bool> primary-visible: true;
@@ -247,146 +307,124 @@ component CompactNoticeRow inherits Rectangle {
     out property <bool> held: hover.has-hover || (root.hold-id != "" && NotchData.focused-request == root.hold-id);
     callback primary-clicked();
     callback secondary-clicked();
-    callback subtitle-clicked();
-    height: Theme.notice-height; border-radius: Theme.radius * 2; background: Theme.row;
+    callback detail-clicked();
+    private property <length> lead: root.icon-size + 12px;
+    private property <bool> below: root.stacked && (root.primary-visible || root.secondary-visible);
+    // For a row that sets its own width: the least that shows everything, within `limit`.
+    // An error wraps. Rust finds the narrowest width that keeps its line count (notch::models).
+    in property <length> limit: 1000px;
+    in property <length> fit: 1000px;
+    in property <length> probe: 1000px;
+    in property <bool> wraps;
+    private property <length> beside: root.stacked || actions.preferred-width <= 0px ? 0px : actions.preferred-width + 12px;
+    out property <length> detail-room: max(1px, root.limit - root.lead - root.beside);
+    out property <length> wrap-height: wrapped.preferred-height;
+    out property <length> probe-height: probed.preferred-height;
+    // The countdown keeps the room of its longest text, so pausing it does not move the buttons.
+    private property <length> detail-width: detail-size.preferred-width + 1px + (root.meta == "" ? 0px : meta-size.preferred-width + 9px);
+    out property <length> natural-width: root.lead + max(max(title-size.preferred-width + 1px, root.wraps ? min(root.detail-width, root.fit) : root.detail-width), root.stacked ? actions.preferred-width : 0px) + root.beside;
+    private property <length> words-height: root.wraps ? max(40px, 22px + detail-lines.preferred-height) : 40px;
+    height: root.words-height + (root.below ? 40px : 0px);
+    title-size := Text { visible: false; text: root.title; font-family: Theme.semibold; font-weight: 600; font-size: Theme.body-size; }
+    detail-size := Text { visible: false; text: root.detail; font-size: 12px; }
+    meta-size := Text { visible: false; text: "Dismisses in 10s"; font-size: 11px; }
+    wrapped := Text { visible: false; width: root.detail-room; text: root.detail; font-size: 12px; wrap: word-wrap; }
+    probed := Text { visible: false; width: root.probe; text: root.detail; font-size: 12px; wrap: word-wrap; }
+    detail-lines := Text { visible: false; width: words.width; text: root.detail; font-size: 12px; wrap: word-wrap; }
     hover := TouchArea {
-        Image { x: Theme.space * 2; y: copy.y + 2px; width: Theme.space * 2; height: Theme.space * 2;
-            source: root.icon; colorize: root.colorize-icon ? root.icon-color : transparent; }
-        copy := Rectangle {
-            x: Theme.notice-copy-inset;
-            y: (root.height - self.height) / 2;
-            width: max(0px, (actions.width > 0px ? actions.x - Theme.notice-copy-gap : root.width - Theme.notice-inset) - self.x);
-            height: Theme.notice-title-height + Theme.notice-copy-gap + Theme.notice-body-height;
-            HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: Theme.notice-title-height; spacing: Theme.notice-action-gap;
-                Rectangle { horizontal-stretch: 1; min-width: 0px;
-                    Text { x: Theme.align(0px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y); width: parent.width; height: parent.height; text: root.title;
-                        color: Theme.ink; font-family: root.title-mono ? Theme.mono : Theme.semibold;
-                        font-weight: root.title-mono ? 400 : Theme.notch-title-weight; font-size: Theme.snap(root.title-mono ? 12px : Theme.body-size); overflow: elide; }
-                    SummaryHover { text: root.title-tip; }
-                }
-                Text { text: root.meta; color: Theme.ink-3; font-family: Theme.num; font-size: 11px;
-                    horizontal-alignment: right; }
-            }
-            Rectangle { x: 0px; y: Theme.notice-title-height + Theme.notice-copy-gap; width: parent.width; height: Theme.notice-body-height;
-                if !root.subtitle-link : Text { x: Theme.align(0px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y); width: parent.width; height: parent.height; text: root.subtitle;
-                    color: root.subtitle-error ? Theme.notch-bad : Theme.ink-3; font-size: Theme.snap(12px); font-weight: root.title-mono ? 400 : Theme.notch-body-weight; letter-spacing: root.title-mono ? 0px : Theme.notch-body-spacing; vertical-alignment: top; overflow: elide;
-                    accessible-live-region: polite; }
-                if root.subtitle-link : NotchButton { width: parent.width; height: parent.height; text: root.subtitle; subtitle: true;
-                    hold-id: root.hold-id; clicked => { root.subtitle-clicked(); } }
+        Image { x: 0px; y: root.icon-size > 20px ? (40px - self.height) / 2 : 3px; width: root.icon-size; height: root.icon-size; source: root.icon; colorize: root.icon-color; }
+        words := Rectangle { x: root.lead; y: 0px; height: root.words-height; width: max(0px, (root.stacked || actions.preferred-width <= 0px ? root.width : actions.x - 12px) - root.lead);
+            Name { x: 0px; y: 1px; width: parent.width; height: 20px; text: root.title; }
+            SummaryHover { x: 0px; y: 0px; width: 100%; height: 100%; text: root.tip; }
+            if root.wraps : Text { x: 0px; y: 22px; width: parent.width; height: detail-lines.preferred-height; text: root.detail; color: root.detail-error ? Theme.notch-bad : Theme.ink-2; font-size: 12px; wrap: word-wrap; accessible-live-region: polite; }
+            if !root.wraps : HorizontalLayout { x: 0px; y: 22px; width: parent.width; height: 16px; spacing: 8px;
+                if root.detail-link : NotchButton { text: root.detail; link: true; hold-id: root.hold-id; clicked => { root.detail-clicked(); } }
+                if !root.detail-link : Quiet { text: root.detail; color: root.detail-error ? Theme.notch-bad : Theme.ink-2; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-live-region: polite; }
+                if root.meta != "" : Quiet { text: root.meta; color: Theme.ink-3; font-size: 11px; vertical-alignment: center; }
+                if root.detail-link : Rectangle { }
             }
         }
-        actions := HorizontalLayout {
-            x: root.width - Theme.notice-inset - self.width;
-            y: (root.height - self.height) / 2;
-            width: self.preferred-width; height: Theme.notice-action-height;
-            spacing: Theme.notice-action-gap;
-            if root.primary-visible : NotchButton { text: root.primary-text; shortcut-index: 0; primary: true; enabled: root.enabled;
-                hold-id: root.hold-id; clicked => { root.primary-clicked(); } }
-            if root.secondary-visible : NotchButton { text: root.secondary-text; shortcut-index: 1;
-                hold-id: root.hold-id; clicked => { root.secondary-clicked(); } }
+        actions := HorizontalLayout { x: root.stacked ? root.lead : root.width - self.width; y: root.stacked ? root.words-height + 8px : 4px; width: self.preferred-width; height: 32px; spacing: 6px;
+            if root.primary-visible : NotchButton { text: root.primary-text; primary: true; enabled: root.enabled; hold-id: root.hold-id; clicked => { root.primary-clicked(); } }
+            if root.secondary-visible : NotchButton { text: root.secondary-text; hold-id: root.hold-id; clicked => { root.secondary-clicked(); } }
         }
     }
 }
 
 export component RequestCard inherits Rectangle {
     in property <NotchRequest> request;
-    // The minimum comes from the Copy hit target plus the same vertical padding.
-    private property <length> command-height: max(Theme.notice-action-height, min(command-measure.preferred-height, command-line.preferred-height * 5)) + Theme.space * 2;
-    command-line := Text { visible: false; text: "M"; font-family: Theme.mono; font-size: 12px; }
-    command-measure := Text { visible: false; width: root.width - 106px; text: root.request.summary; wrap: char-wrap; font-family: Theme.mono; font-size: 12px; }
-    height: root.request.question ? question-body.height + 58px : !root.request.slim && !root.request.missed ? root.command-height + 94px : root.request.height; border-radius: 16px;
-    background: root.request.side && (root.request.slim || root.request.missed) ? transparent : Theme.row;
-    border-width: NotchData.keyboard-request == root.request.id ? Theme.pixel : 0px;
-    border-color: Theme.ink-3;
-    private property <bool> keyboard-active: NotchData.keyboard-request == root.request.id;
-    changed keyboard-active => { if root.keyboard-active && !root.request.question { NotchData.focus-y = root.absolute-position.y; } }
-    // An inner clip makes Slint skip offscreen question controls during Tab
-    // navigation before the outer Flickable can reveal them.
-    clip: !root.request.question;
+    // The settings window needs a card. On the notch the content sits on the surface.
+    in property <bool> framed: true;
+    // The agent on show has its name and time above it already.
+    in property <bool> bare;
+    // Starts at the edge of the pane, like the words around it.
+    in property <bool> flush;
+    in property <length> command-size: !root.bare ? 15px : root.request.side ? 16px : 19px;
+    private property <length> pad-x: root.framed ? 16px : root.bare || root.flush ? 0px : 10px;
+    private property <length> pad-y: root.framed ? 16px : 0px;
+    private property <bool> confirming: root.request.always != "" && NotchData.always-confirm == root.request.id;
     private property <bool> held: hover.has-hover || NotchData.focused-request == root.request.id;
     changed held => { if !root.request.missed { NotchData.hold(root.request.id, root.held); } }
+    height: body.preferred-height + 2 * root.pad-y; border-radius: Kit.card; background: root.framed ? Theme.row : transparent;
     hover := TouchArea {
-    ProviderMark { x: 16px; y: 14px; provider: root.request.provider; visible: !(root.request.side && (root.request.slim || root.request.missed)); }
-    if root.request.slim || root.request.missed : Rectangle {
-        x: 42px; y: 8px; width: root.width - 50px; height: root.height - 16px;
-        if !root.request.side : HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 6px;
-            Rectangle { horizontal-stretch: 1; min-width: 24px;
-                Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.request.missed ? root.request.title : "Allow: " + root.request.summary + "?";
-                    color: Theme.ink; font-family: Theme.mono; font-size: 12px; overflow: elide; vertical-alignment: center; }
-                SummaryHover { text: root.request.missed ? root.request.title : root.request.summary; }
+        body := VerticalLayout { x: root.pad-x; y: root.pad-y; width: root.width - 2 * root.pad-x; height: self.preferred-height; spacing: 12px;
+            if !root.request.missed && !root.bare : HorizontalLayout { height: 20px; spacing: 8px;
+                Rectangle { width: 20px; ProviderMark { y: 2px; provider: root.request.provider; } }
+                if root.request.name != "" : Name { text: root.request.name; }
+                Quiet { text: root.request.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                // The time left to answer here; then it moves to the terminal. It stops while the card is hovered or focused.
+                Quiet { text: root.request.held ? "Paused" : root.request.countdown == "" ? "" : root.request.countdown + " left"; font-family: root.request.held ? Theme.font : Theme.num; vertical-alignment: center; horizontal-alignment: right; }
+                Rectangle { width: 16px; Arc { y: 2px; width: 16px; height: 16px; percent: root.request.remaining * 100; radius: 12; stroke: 1.8; track: Theme.track; ink: root.request.remaining < 0.2 ? Theme.warn : Theme.ink-2; } }
             }
-            Text { text: root.request.name; max-width: 140px; color: Theme.ink-3; font-size: 12px; overflow: elide; vertical-alignment: center; }
-            if !root.request.missed : Text { text: root.request.countdown; color: Theme.ink-3; font-family: Theme.num; font-size: 11px; vertical-alignment: center; }
-            NotchButton { hold-id: root.request.id; text: root.request.missed ? "Open terminal" : "Allow"; shortcut-index: 0; primary: true;
-                clicked => { if root.request.missed { NotchData.terminal(root.request.session-key); } else { NotchData.answer(root.request.id, "allow"); } } }
-            NotchButton { hold-id: root.request.id; text: root.request.missed ? "Dismiss" : "Deny"; shortcut-index: 1;
-                clicked => { if root.request.missed { NotchData.dismiss(root.request.id); } else { NotchData.answer(root.request.id, "deny"); } } }
+            if !root.request.missed && !root.request.question && root.bare : Text { text: "Now it " + root.request.title; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 14px; overflow: elide; }
+            if !root.request.missed && !root.request.question : Command { text: root.request.summary; hold-id: root.request.id; big: root.command-size; }
+            if !root.request.missed && !root.request.question : HorizontalLayout { height: 32px; spacing: 6px;
+                NotchButton { hold-id: root.request.id; text: "Allow"; primary: !root.confirming; least: root.request.side ? 72px : 96px; clicked => { NotchData.answer(root.request.id, "allow"); } }
+                NotchButton { hold-id: root.request.id; text: "Deny"; clicked => { NotchData.answer(root.request.id, "deny"); } }
+                if root.request.always != "" && !root.confirming : NotchButton { hold-id: root.request.id; text: "Always allow…"; quiet: true; clicked => { NotchData.always-confirm = root.request.id; } }
+                Rectangle { horizontal-stretch: 1; }
+                NotchButton { hold-id: root.request.id; text: "Open terminal"; hint: root.request.side ? "Open terminal" : ""; glyph: root.request.side ? "out" : ""; quiet: true; clicked => { NotchData.terminal(root.request.session-key); } }
+            }
+            // A saved rule outlives this request, so the user reads it before it is saved.
+            if root.confirming : Divider { }
+            // A nested layout inside `if` measures wrapped text without its width; a Rectangle knows it.
+            if root.confirming : Rectangle { height: rule.preferred-height; rule := VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 6px;
+                Quiet { text: "Claude Code will not ask again for this. Saved " + root.request.always-place + "."; wrap: word-wrap; }
+                Text { text: root.request.always; color: Theme.ink; font-family: Theme.mono; font-size: 13px; wrap: word-wrap; }
+            } }
+            if root.confirming : HorizontalLayout { height: 32px; alignment: start; spacing: 6px;
+                NotchButton { hold-id: root.request.id; text: "Save and allow"; primary: true; clicked => { NotchData.answer(root.request.id, "always"); } }
+                NotchButton { hold-id: root.request.id; text: "Cancel"; clicked => { NotchData.always-confirm = ""; } }
+            }
+            if root.request.question : QuestionBody { request: root.request; large: root.bare; }
+            if root.request.missed && root.bare : Text { text: "Asked in the terminal"; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 14px; }
+            if root.request.missed && root.bare : HorizontalLayout { height: 32px; alignment: start; spacing: 6px;
+                NotchButton { text: "Open terminal"; primary: true; clicked => { NotchData.terminal(root.request.session-key); } }
+                NotchButton { text: "Dismiss"; clicked => { NotchData.dismiss(root.request.id); } }
+            }
+            if root.request.missed && !root.bare : NoticeRow { stacked: root.request.side; title: root.request.name; detail: root.request.title; tip: root.request.title;
+                icon: root.request.provider == "claude" ? @image-url("../assets/claude.svg") : @image-url("../assets/codex.svg");
+                icon-color: root.request.provider == "claude" ? Theme.claude : Theme.codex;
+                primary-text: "Open terminal"; secondary-text: "Dismiss"; hold-id: root.request.id;
+                primary-clicked => { NotchData.terminal(root.request.session-key); }
+                secondary-clicked => { NotchData.dismiss(root.request.id); }
+            }
         }
-
-    }
-    if root.request.side && (root.request.slim || root.request.missed) : CompactNoticeRow {
-        width: root.width; height: root.height;
-        icon: root.request.provider == "claude" ? @image-url("../assets/claude.svg") : @image-url("../assets/codex.svg");
-        colorize-icon: true; icon-color: root.request.provider == "claude" ? Theme.claude : Theme.codex;
-        title: root.request.missed ? root.request.title : "Allow: " + root.request.summary + "?";
-        title-tip: root.request.missed ? root.request.title : root.request.summary;
-        meta: root.request.missed ? "" : root.request.countdown; subtitle: root.request.name;
-        primary-text: root.request.missed ? "Open terminal" : "Allow";
-        secondary-text: root.request.missed ? "Dismiss" : "Deny"; hold-id: root.request.id;
-        primary-clicked => { if root.request.missed { NotchData.terminal(root.request.session-key); } else { NotchData.answer(root.request.id, "allow"); } }
-        secondary-clicked => { if root.request.missed { NotchData.dismiss(root.request.id); } else { NotchData.answer(root.request.id, "deny"); } }
-    }
-    if !root.request.slim && !root.request.missed : Rectangle {
-        x: 16px; y: 12px; width: root.width - 32px; height: root.height - 24px;
-        HorizontalLayout { x: 24px; y: 0px; width: parent.width - 24px; height: 20px; spacing: 8px;
-            Text { text: root.request.title; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; }
-            Text { text: root.request.name; color: Theme.ink-3; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
-            Text { text: root.request.countdown; color: Theme.ink-3; font-family: Theme.num; font-size: 11px; }
-        }
-        command-box := Rectangle {
-            visible: !root.request.question;
-            x: 0px; y: 30px; width: parent.width;
-            // Commands wrap to at most five lines, with end elision.
-            height: root.command-height;
-            border-radius: 10px; background: Theme.notch-ink-5;
-            command := TextInput { visible: false; read-only: true; text: root.request.summary; }
-            Text { x: 10px; y: 8px; width: parent.width - 74px; height: parent.height - 16px;
-                text: root.request.summary; wrap: char-wrap; overflow: elide;
-                horizontal-alignment: left; vertical-alignment: top;
-                color: Theme.ink; font-family: Theme.mono; font-size: 12px; }
-            NotchButton { hold-id: root.request.id; x: parent.width - 54px; y: (parent.height - self.height) / 2; width: 50px; text: "Copy"; quiet: true;
-                clicked => { command.select-all(); command.copy(); command.clear-selection(); } }
-        }
-        if !root.request.question : HorizontalLayout { x: 0px; y: command-box.y + command-box.height + 10px; height: 28px; spacing: 6px;
-            NotchButton { hold-id: root.request.id; text: "Allow"; shortcut-index: 0; primary: true; clicked => { NotchData.answer(root.request.id, "allow"); } }
-            NotchButton { hold-id: root.request.id; text: "Deny"; shortcut-index: 1; clicked => { NotchData.answer(root.request.id, "deny"); } }
-            Rectangle { horizontal-stretch: 1; }
-            NotchButton { hold-id: root.request.id; text: "Open terminal"; quiet: true; clicked => { NotchData.terminal(root.request.session-key); } }
-        }
-    }
-    question-body := QuestionBody { x: 16px; y: 42px; width: root.width - 32px;
-        visible: root.request.question; request: root.request; }
-    // Keep the countdown inside the same rounded card, without clipping controls.
-    Rectangle { width: root.width; height: root.height; border-radius: 16px; clip: true;
-        if !root.request.missed : Rectangle { x: 0px; y: root.height - 2px; width: root.width; height: 2px; background: Theme.notch-ink-5;
-            Rectangle { x: 0px; y: 0px; width: parent.width * root.request.remaining; height: parent.height;
-                background: root.request.provider == "claude" ? Theme.claude : Theme.codex; }
-        }
-    }
     }
 }
 
-export component UpdateCard inherits CompactNoticeRow {
+export component UpdateCard inherits NoticeRow {
     private property <bool> busy: NotchData.update-submitting || NotchData.update.phase == "downloading" || NotchData.update.phase == "installing";
-    icon: @image-url("../assets/nubi-logo.png");
-    title: (NotchData.update.automatic ? "Nubi update ready" : "Nubi update available") + " · v" + NotchData.update.version;
-    title-tip: self.title;
-    title-mono: false;
+    icon: @image-url("../assets/nubi-logo.png"); icon-size: 32px;
+    title: "Nubi " + NotchData.update.version + (NotchData.update.automatic ? " is ready" : " is available");
+    tip: self.title;
+    wraps: NotchData.update.phase == "error";
+    width: min(root.limit, root.natural-width);
     meta: NotchData.update.countdown == "" ? "" : root.held ? "Paused" : NotchData.update.countdown;
-    subtitle: NotchData.update.phase == "downloading" ? "Downloading…" : NotchData.update.phase == "installing" ? "Installing…"
+    detail: NotchData.update.phase == "downloading" ? "Downloading…" : NotchData.update.phase == "installing" ? "Installing…"
         : NotchData.update.phase == "error" ? NotchData.update.message : "Click here to see what's new";
-    subtitle-error: NotchData.update.phase == "error";
-    subtitle-link: !root.busy && NotchData.update.phase != "error";
+    detail-error: NotchData.update.phase == "error";
+    detail-link: !root.busy && NotchData.update.phase != "error";
     primary-text: NotchData.update.phase == "error" ? "Retry" : NotchData.update.phase == "ready" ? "Install now" : "Update now";
     secondary-text: NotchData.update.phase == "downloading" ? "Cancel" : "Later";
     primary-visible: NotchData.update.phase != "downloading" && NotchData.update.phase != "installing";
@@ -400,5 +438,173 @@ export component UpdateCard inherits CompactNoticeRow {
         }
     }
     secondary-clicked => { NotchData.update-dismiss(NotchData.update.id); }
-    subtitle-clicked => { NotchData.update-release(NotchData.update.id); }
+    detail-clicked => { NotchData.update-release(NotchData.update.id); }
+}
+
+// ---- Usage ----
+
+component GraphLine inherits Path { x: 0px; y: 0px; height: self.width * 92 / 302; viewbox-width: 302; viewbox-height: 92; fill: transparent; stroke-line-cap: round; }
+
+// Time runs left to right and use from bottom to top. The dotted line is the limit.
+component UsageGraph inherits Rectangle {
+    in property <UsageStory> story;
+    in property <color> ink;
+    private property <length> unit: root.width / 302;
+    private property <length> at-x: root.story.now-x * root.unit;
+    private property <length> at-y: root.story.now-y * root.unit;
+    // Near the limit the words go under the line, clear of the forecast.
+    private property <bool> below: root.at-y < 40px;
+    private property <bool> left-side: root.below ? root.width - root.at-x < used.width + 12px : root.at-x > used.width;
+    height: root.width * 92 / 302 + 20px; min-width: 0px; preferred-width: 0px;
+    accessible-role: image; accessible-label: root.story.used + ". " + root.story.say + " " + root.story.sub;
+    for dot in 50 : Rectangle { x: dot * parent.width / 50; y: 14 * root.unit; width: Theme.snap(2px); height: Theme.pixel; background: Theme.ink-2; }
+    if !(root.below && root.at-x < 50px) : Text { x: 0px; y: 14 * root.unit - 16px; text: "Limit"; color: Theme.ink-2; font-size: 11px; }
+    GraphLine { width: root.width; commands: root.story.area; stroke-width: 0px; fill: root.ink; opacity: 0.28; }
+    if root.story.before != "" : GraphLine { width: root.width; commands: root.story.before; stroke: Theme.ink-3; stroke-width: 1.5px; }
+    GraphLine { width: root.width; commands: root.story.line; stroke: root.ink; stroke-width: 2.5px; }
+    if root.story.ahead != "" : GraphLine { width: root.width; commands: root.story.ahead; stroke: root.story.out-x >= 0 ? Theme.warn : Theme.ink-2; stroke-width: 2px; }
+    if root.story.out-x >= 0 : Rectangle { x: root.story.out-x * root.unit - 4px; y: 14 * root.unit - 4px; width: 8px; height: 8px; border-radius: 4px; background: Theme.warn; }
+    Rectangle { x: root.at-x - 5px; y: root.at-y - 5px; width: 10px; height: 10px; border-radius: 5px; background: Theme.ink; }
+    used := Text { x: !root.left-side ? root.at-x + 10px : root.below ? max(0px, min(root.at-x - self.width / 2, root.width - self.width)) : max(0px, root.at-x - self.width);
+        // Late and near the limit the line comes up steeply from the left, so the words stand at its foot.
+        y: root.below && root.left-side ? 92 * root.unit - 24px : root.at-y + (root.below ? 8px : -26px); width: self.preferred-width + 1px; text: root.story.used; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 13px; }
+    Rectangle { x: 0px; y: 92 * root.unit; width: 100%; height: Theme.pixel; background: Theme.track; }
+    from := Text { x: 0px; y: parent.height - 16px; text: root.story.start; color: Theme.ink-2; font-size: 11px; }
+    Text { visible: self.x > from.preferred-width + 8px && self.x + self.width < to.x - 8px; x: root.at-x - self.width / 2; y: parent.height - 16px; width: self.preferred-width; text: "now"; color: Theme.ink-2; font-size: 11px; }
+    to := Text { x: parent.width - self.width; y: parent.height - 16px; width: self.preferred-width; text: root.story.end; color: Theme.ink-2; font-size: 11px; }
+}
+
+// First the answer: can the work go on? Then the window it comes from, then the week.
+export component UsageBlock inherits VerticalLayout {
+    in property <NotchProvider> provider;
+    private property <UsageStory> story: root.provider.story;
+    alignment: start; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+    HorizontalLayout { height: 20px; spacing: 8px;
+        Rectangle { width: 16px; ProviderMark { y: 2px; provider: root.provider.provider; } }
+        Name { text: root.provider.name; }
+        Quiet { text: root.provider.status; overflow: elide; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; }
+    }
+    if root.story.say != "" : VerticalLayout { padding-top: 10px; spacing: 1px; alignment: start;
+        Rectangle { height: answer.preferred-height; min-width: 0px; preferred-width: 0px;
+            answer := Text { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: root.story.say; color: root.story.low ? Theme.warn : Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 22px; wrap: word-wrap; } }
+        Quiet { text: root.story.sub; font-size: 13px; overflow: elide; }
+    }
+    if root.story.line != "" : VerticalLayout { padding-top: 14px; UsageGraph { story: root.story; ink: root.provider.provider == "codex" ? Theme.codex : Theme.claude; } }
+    if root.story.week != "" : VerticalLayout { padding-top: 16px; spacing: 8px; alignment: start;
+        HorizontalLayout { height: 18px; spacing: 8px;
+            Text { text: root.story.week; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 13px; vertical-alignment: center; }
+            Text { text: round(root.story.week-percent) + "% used"; color: Theme.ink; font-size: 13px; vertical-alignment: center; }
+            Quiet { text: root.story.week-text; color: root.story.week-low ? Theme.warn : Theme.ink-2; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; }
+        }
+        Rectangle { height: root.story.week-mark >= 0 ? 28px : 8px; min-width: 0px; preferred-width: 0px;
+            Rectangle { x: 0px; y: 0px; width: 100%; height: 8px; border-radius: 4px; background: Theme.track; border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
+                Rectangle { x: 0px; y: 0px; width: root.story.week-percent <= 0 ? 0px : max(8px, parent.width * clamp(root.story.week-percent, 0, 100) / 100); height: 100%; border-radius: 4px; background: root.story.week-low ? Theme.warn : Theme.ink; } }
+            // More used than days gone: the bar is past the mark.
+            if root.story.week-mark >= 0 : Rectangle { x: Theme.snap((parent.width - 2px) * root.story.week-mark); y: -4px; width: Theme.snap(2px); height: 16px; border-radius: 1px; background: Theme.ink-2; }
+            if root.story.week-mark >= 0 : Quiet { x: clamp(parent.width * root.story.week-mark - self.width / 2, 0px, parent.width - self.width); y: 13px; width: self.preferred-width; text: "today"; }
+        }
+    }
+    if root.provider.message != "" : Rectangle { height: note.preferred-height + 8px; min-width: 0px; preferred-width: 0px;
+        note := Quiet { x: 0px; y: 8px; width: parent.width; height: self.preferred-height; text: root.provider.message; wrap: word-wrap; } }
+}
+
+// ---- DeskTime ----
+
+component Fact inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <string> note;
+    in property <string> tone;
+    in property <bool> tall;
+    private property <color> ink: root.tone == "neg" ? Theme.notch-bad : Theme.ink;
+    Quiet { x: 0px; y: 0px; width: root.tall ? parent.width : parent.width / 2; height: 16px; text: root.name; vertical-alignment: center; overflow: elide; }
+    Text { x: root.tall ? 0px : parent.width / 2; y: root.tall ? 16px : 0px; width: parent.width - self.x; height: root.tall ? 18px : 16px; text: root.value; color: root.ink; overflow: elide;
+        font-family: Theme.num; font-size: root.tall ? 15px : 12px; font-weight: 500; vertical-alignment: center; horizontal-alignment: root.tall ? left : right; }
+    Text { x: 0px; y: root.tall ? 34px : 16px; width: parent.width; height: 14px; text: root.note; color: Theme.ink-3; font-size: Theme.snap(11px); vertical-alignment: center; overflow: elide; horizontal-alignment: root.tall ? left : right; }
+}
+
+// Rust places the sections (notch/models.rs). Today leads with one large number; the week and the
+// month are a line and a bar each.
+export component DeskBlock inherits Rectangle {
+    in property <DeskSection> section;
+    private property <bool> day: root.section.view == "day";
+    private property <color> ink: root.section.over ? Theme.ok : Theme.ink;
+    opacity: NotchData.desk-loading ? 0.72 : 1;
+    if root.section.y > 0px : Divider { x: root.section.column > 0 ? -33px : 0px; y: -17px; width: parent.width - self.x; height: Theme.pixel; }
+    if root.section.column > 0 : Divider { vertical: true; x: -17px; y: 0px; width: Theme.pixel; height: 100%; }
+    title := Name { x: 0px; y: 0px; height: 20px; text: root.section.title; }
+    Quiet { x: title.preferred-width + 8px; y: 0px; width: max(0px, (root.day ? parent.width : big.x - 8px) - self.x); height: 20px; text: root.section.note; color: Theme.ink-3; vertical-alignment: center; horizontal-alignment: root.day ? right : left; overflow: elide; }
+    big := Text { x: root.day ? 0px : parent.width - caption.preferred-width - 5px - self.preferred-width; y: root.day ? 20px : 0px; height: root.day ? 48px : 20px; text: root.section.big; color: root.ink; font-family: Theme.num; font-size: Theme.snap(root.day ? 40px : 13px); font-weight: root.day ? 500 : 600; vertical-alignment: center; }
+    caption := Quiet { x: root.day ? big.preferred-width + 8px : parent.width - self.preferred-width; y: root.day ? big.y + big.height - self.height - 9px : 1px; height: 18px; text: root.section.caption; font-size: root.day ? 15px : 12px; vertical-alignment: root.day ? bottom : center; }
+    Meter { x: 0px; y: root.day ? 74px : 26px; width: 100%; percent: root.section.percent; pace: root.section.pace; ink: root.ink; }
+    for fact[index] in root.section.rows : Fact {
+        private property <int> columns: max(1, root.section.row-columns);
+        // Two facts share the column line of the sections below.
+        private property <length> gap: self.columns == 2 ? 33px : 16px;
+        x: mod(index, self.columns) * (parent.width + self.gap) / self.columns; y: (root.day ? 92px : 40px) + floor(index / self.columns) * root.section.row-height;
+        width: (parent.width - (self.columns - 1) * self.gap) / self.columns; height: root.section.row-height;
+        name: fact.label; value: fact.value; note: fact.note; tone: fact.tone; tall: root.day;
+    }
+}
+
+export component DeskEmpty inherits Rectangle {
+    height: body.preferred-height;
+    body := VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; padding-top: 8px; padding-bottom: 4px; spacing: 6px;
+        Text { text: NotchData.desk-title; accessible-live-region: polite; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 15px; horizontal-alignment: center; wrap: word-wrap; }
+        if NotchData.desk-loading : HorizontalLayout { padding-top: 8px; padding-bottom: 8px; spacing: 4px; alignment: center;
+            for step in [0,1,2,3] : Rectangle { width: 24px; height: 4px; border-radius: 2px; background: step <= NotchData.desk-step ? Theme.ok : Theme.track; animate background { duration: Theme.reduced ? 0ms : 180ms; } }
+        }
+        if !NotchData.desk-loading && NotchData.desk-message != "" : Quiet { text: NotchData.desk-message; wrap: word-wrap; horizontal-alignment: center; }
+        if !NotchData.desk-loading : HorizontalLayout { padding-top: 8px; spacing: 6px; alignment: center;
+            NotchButton { text: NotchData.desk-retry ? "Try again" : "Log in with email"; primary: true; clicked => { NotchData.desk-action(NotchData.desk-retry ? "refresh" : "login"); } }
+            if !NotchData.desk-retry : NotchButton { text: "Get browser extension"; clicked => { NotchData.desk-action("extension_download"); } }
+        }
+    }
+}
+
+// ---- Toast ----
+
+// One line when it fits, else a title over at most two lines.
+export component Toast inherits Rectangle {
+    in property <length> limit;
+    // Side edges have height to spare, not width: the title goes over the body.
+    in property <bool> stacked;
+    callback clicked();
+    // Rust finds the narrowest body that keeps its line count (notch::fit_notice).
+    in property <length> fit: 1000px;
+    in property <length> probe: 1000px;
+    private property <bool> jumps: NotchData.alert-session != "";
+    // The agent is not blocked: a click reads what it said and answers here.
+    out property <bool> answers: root.jumps && NotchData.alert-kind != "permission" && NotchData.alert-kind != "question";
+    private property <bool> warns: NotchData.alert-kind == "permission" || NotchData.alert-kind == "question" || NotchData.alert-kind == "stuck" || NotchData.alert-kind == "stopped" || NotchData.alert-kind == "limit";
+    private property <length> end: root.jumps ? 40px : 16px; // The inset, and the arrow that says a click opens the terminal.
+    private property <length> room: max(1px, root.limit - 40px - root.end); // Icon with its insets first.
+    out property <length> body-room: root.room;
+    out property <length> wrap-height: wrapped.preferred-height;
+    out property <length> probe-height: probed.preferred-height;
+    out property <length> line-height: body-size.preferred-height;
+    private property <bool> one-line: NotchData.alert-title == "" ? body-size.preferred-width <= root.room : NotchData.alert-body == "" || (!root.stacked && title-size.preferred-width + 8px + body-size.preferred-width + 2px <= root.room);
+    private property <length> title-width: NotchData.alert-title == "" ? 0px : min(root.room, title-size.preferred-width + 1px);
+    private property <length> body-x: root.one-line && root.title-width > 0px ? root.title-width + 8px : 0px;
+    private property <length> words: root.one-line ? root.body-x + (NotchData.alert-body == "" ? (root.title-width > 0px ? -8px : 0px) : body-size.preferred-width + 1px)
+        : min(root.room, max(root.title-width, min(body-size.preferred-width + 1px, root.fit)));
+    private property <length> title-height: NotchData.alert-title == "" ? 0px : title-size.preferred-height;
+    private property <color> tone: NotchData.alert-kind == "done" ? Theme.ok : root.warns ? Theme.warn : Theme.info;
+    width: min(root.limit, 40px + root.words + root.end);
+    height: root.one-line ? 40px : root.title-height + body.height + 22px;
+    title-size := Text { visible: false; text: NotchData.alert-title; font-family: Theme.semibold; font-weight: 600; font-size: Theme.body-size; }
+    body-size := Text { visible: false; text: NotchData.alert-body; font-size: 12px; }
+    wrapped := Text { visible: false; width: root.room; text: NotchData.alert-body; font-size: 12px; wrap: word-wrap; }
+    probed := Text { visible: false; width: root.probe; text: NotchData.alert-body; font-size: 12px; wrap: word-wrap; }
+    two-lines := Text { visible: false; width: root.words; text: NotchData.alert-body; font-size: 12px; wrap: word-wrap; }
+    Image { x: 14px; y: root.one-line ? 12px : 11px; width: 16px; height: 16px; colorize: root.tone;
+        source: NotchData.alert-kind == "done" ? @image-url("../assets/notch-alert-success.svg") : root.warns ? @image-url("../assets/notch-alert-warning.svg") : @image-url("../assets/notch-alert-info.svg"); }
+    Name { x: Theme.align(40px, parent.absolute-position.x); y: Theme.align(root.one-line ? 0px : 10px, parent.absolute-position.y); width: root.title-width; height: root.one-line ? 40px : root.title-height; text: NotchData.alert-title; }
+    body := Text { x: Theme.align(40px + root.body-x, parent.absolute-position.x); y: Theme.align(root.one-line ? 0px : 11px + root.title-height, parent.absolute-position.y);
+        width: root.words - root.body-x; height: root.one-line ? 40px : min(two-lines.preferred-height, body-size.preferred-height * 2);
+        text: NotchData.alert-body; font-size: 12px; color: Theme.ink-2; wrap: root.one-line ? no-wrap : word-wrap; overflow: elide; vertical-alignment: root.one-line ? center : top; }
+    if root.jumps : Glyph { x: parent.width - 28px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; name: root.answers ? "reply" : "out"; ink: touch.has-hover ? Theme.ink : Theme.ink-2; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    accessible-role: button; accessible-action-default => { root.clicked(); }
+    accessible-label: NotchData.alert-title + " " + NotchData.alert-body; accessible-description: root.answers ? "Reply" : root.jumps ? "Open terminal" : "Open Nubi";
 }

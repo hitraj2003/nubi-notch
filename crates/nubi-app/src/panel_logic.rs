@@ -21,14 +21,12 @@ use std::{
 
 // Slint 1.18 drops focus when a request repeater removes its focused control.
 // Restore the shell only when no live control retains focus.
-fn ensure_focus(panel: &ParityPanel) {
+pub(crate) fn lost_focus(window: &slint::Window) -> bool {
     use slint::private_unstable_api::re_exports::WindowInner;
-    let inner = WindowInner::from_pub(panel.window());
-    if inner
-        .focus_item
-        .borrow()
-        .upgrade()
-        .is_none_or(|item| !item.is_visible())
+    WindowInner::from_pub(window).focus_item.borrow().upgrade().is_none_or(|item| !item.is_visible())
+}
+fn ensure_focus(panel: &ParityPanel) {
+    if lost_focus(panel.window())
         && !panel.get_leave_open()
         && !panel.global::<PanelData>().get_report_open()
         && panel.get_confirmation_key().is_empty()
@@ -265,7 +263,7 @@ impl Panel {
         let weak = panel.as_weak();
         let notch = services.notch.clone();
         panel.on_hide_panel(move || {
-            notch.borrow_mut().release_panel_holds();
+            notch.borrow_mut().release_window_holds(crate::notch::Surface::Panel);
             if let Some(panel) = weak.upgrade() {
                 let _ = panel.hide();
             }
@@ -316,39 +314,68 @@ impl Panel {
                 .to_string();
             return self.draft.date(key, &date, false);
         }
-        if spec.kind == "hour" {
-            if let Some(time) = value.strip_prefix("time=") {
-                let (h,m) = time.split_once(':').ok_or("Enter a time as HH:MM")?;
-                let parse = |part: &str| part.len() <= 2 && !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-                if !parse(h) || !parse(m) { return Err("Enter a time as HH:MM".into()); }
-                let hour = h.parse::<u8>().unwrap();
-                let minute = m.parse::<u8>().unwrap();
-                if hour > 24 || minute > 59 || (hour == 24 && minute != 0) {
-                    return Err("Enter 00:00 through 23:59, or 24:00 for midnight".into());
+        if spec.kind == "shortcut" && (value == "on" || value == "off") {
+            let on = value == "on";
+            let fallback = match key {
+                "dnd_hotkey" => "ctrl+alt+d",
+                "agents_hotkey" => "ctrl+alt+a",
+                _ => "ctrl+shift+t",
+            };
+            if key == "launch_hotkey" {
+                self.draft.edit("launcher_enabled", json!(on));
+                if on && settings::text(&self.draft.value(key)).is_empty() {
+                    self.draft.edit(key, json!(fallback));
                 }
-                self.draft.edit_text(key, &(hour % 24).to_string())?;
-                return self.draft.edit_text(&format!("{key}_min"), &minute.to_string());
+            } else {
+                let saved = settings::text(&self.draft.saved(key));
+                let next = if !on { "" } else if saved.is_empty() { fallback } else { &saved };
+                self.draft.edit(key, json!(next));
             }
-            if let Some(minute) = value.strip_prefix("m:") {
-                return self.draft.edit_text(&format!("{key}_min"), minute.trim_start_matches('0').parse::<u8>().unwrap_or(0).to_string().as_str());
+            return Ok(());
+        }
+        if spec.kind == "hour" {
+            if value == "off" {
+                self.draft.edit("quiet_start", Value::Null);
+                self.draft.edit("quiet_end", Value::Null);
+                return Ok(());
             }
-            if let Some(index) = value.strip_prefix("h:") {
-                let index = index.parse::<usize>().map_err(|_| "Invalid hour")?;
-                let hour = if index == 0 { String::new() } else { (index - 1).to_string() };
-                return self.draft.edit_text(key, &hour);
+            if value == "on" {
+                // The saved times come back; a missing end gets the usual one.
+                let (start, end) = settings::quiet_hours(|key| self.draft.saved(key));
+                let mut span = (start.unwrap_or((22, 0)), end.unwrap_or((7, 0)));
+                if span.0 == span.1 {
+                    span = ((22, 0), (7, 0));
+                }
+                for (key, (hour, minute)) in [("quiet_start", span.0), ("quiet_end", span.1)] {
+                    self.draft.edit(key, json!(hour));
+                    self.draft.edit(&format!("{key}_min"), json!(minute));
+                }
+                return Ok(());
             }
+            let time = value.strip_prefix("time=").ok_or("Unknown time")?;
+            let (h, m) = time.split_once(':').ok_or("Type a time like 22:30")?;
+            let parse = |part: &str| part.len() <= 2 && !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            if !parse(h) || !parse(m) {
+                return Err("Type a time like 22:30".into());
+            }
+            let hour = h.parse::<i32>().unwrap();
+            let minute = m.parse::<i32>().unwrap();
+            if hour > 24 || minute > 59 || (hour == 24 && minute != 0) {
+                return Err("Type a time from 00:00 to 23:59".into());
+            }
+            let next = (hour % 24, minute);
+            let (start, end) = settings::quiet_hours(|key| self.draft.value(key));
+            if (if key == "quiet_start" { end } else { start }) == Some(next) {
+                return Err("Quiet hours cannot start and end at the same time. Pick two different times.".into());
+            }
+            self.draft.edit(key, json!(next.0));
+            self.draft.edit(&format!("{key}_min"), json!(next.1));
+            return Ok(());
         }
         let mut value = value.to_string();
         if let Some(index) = value.strip_prefix('@') {
             let index = index.parse::<usize>().map_err(|_| "Invalid selection")?;
             value = match spec.kind {
-                "hour" => {
-                    if index == 0 {
-                        String::new()
-                    } else {
-                        (index - 1).to_string()
-                    }
-                }
                 "monitor" => index.to_string(),
                 _ => spec.options.get(index).ok_or("Invalid selection")?.0.into(),
             };
@@ -369,11 +396,17 @@ impl Panel {
         match result {
             Ok(()) => {
                 self.errors.remove(key);
+                // Both ends share one row and one message.
+                if key.starts_with("quiet_") {
+                    self.errors.retain(|key, _| !key.starts_with("quiet_"));
+                }
                 panel.set_status("".into());
             }
             Err(error) => {
-                self.errors.insert(key.into(), error.clone());
-                panel.set_status(error.into());
+                // A row that says what is wrong needs no second copy in the bar.
+                let shown = settings::SPECS.iter().any(|spec| spec.key == key);
+                panel.set_status(if shown { "One setting needs another look".into() } else { error.as_str().into() });
+                self.errors.insert(key.into(), error);
             }
         }
         self.sync_fields(panel);
@@ -382,12 +415,13 @@ impl Panel {
         for pane in 0..8 {
             let mut rows: Vec<_> = settings::SPECS
                 .iter()
-                .filter(|s| s.pane == pane)
+                .filter(|s| s.pane == pane && settings::offered(s.key, &self.draft))
                 .map(|spec| {
                     let mut row = settings::row(spec, &self.draft, &self.monitors);
                     row.error = self
                         .errors
                         .get(spec.key)
+                        .or_else(|| (spec.key == "quiet_start").then(|| self.errors.get("quiet_end")).flatten())
                         .cloned()
                         .unwrap_or_default()
                         .into();
@@ -407,7 +441,7 @@ impl Panel {
         );
         panel.set_dirty(self.draft.dirty() || !self.errors.is_empty());
         crate::ui::apply_theme(
-            panel.global::<Theme>(),
+            &panel.global::<Theme>(),
             &settings::text(&self.draft.value("theme")),
         );
         panel
@@ -438,11 +472,12 @@ impl Panel {
             }
         });
         if !panel.window().is_visible() || panel.get_page() > 1 {
-            notch.borrow_mut().release_panel_holds();
+            notch.borrow_mut().release_window_holds(crate::notch::Surface::Panel);
         }
     }
     fn live(&mut self, panel: &ParityPanel, host: &NativeHost) {
         let data = panel.global::<PanelData>();
+        let clock_24 = data.get_clock_24();
         with(host, |state| {
             panel.set_dnd(crate::host::dnd_active(state));
             data.set_pipe_error(state.pipe_error.clone().unwrap_or_default().into());
@@ -454,7 +489,8 @@ impl Panel {
                 .values()
                 .filter(|s| state.settings.wants(&s.provider))
                 .collect();
-            sessions.sort_by_key(|s| std::cmp::Reverse(s.last_event_ms));
+            // A blocked agent comes first: it cannot go on without the user.
+            sessions.sort_by_key(|s| (!s.attention, std::cmp::Reverse(s.last_event_ms)));
             panel.set_session_count(sessions.len() as i32);
             crate::notch::models::sync(
                 &self.sessions,
@@ -479,23 +515,24 @@ impl Panel {
                         }
                         .as_str()
                         .into(),
-                        context: format!(
-                            "{}{}{}",
-                            s.folder,
+                        // The folder is already the name of a session without one.
+                        context: [
+                            (!s.name.is_empty() && s.name != s.folder).then(|| s.folder.clone()),
                             s.context_tokens
                                 .filter(|v| *v > 0)
-                                .map(|v| format!(" · {}k context", v / 1000))
-                                .unwrap_or_default(),
-                            if s.subagents > 0 {
-                                format!(" · {} agents", s.subagents)
-                            } else {
-                                String::new()
-                            }
-                        )
+                                .map(|v| format!("{}k tokens", v / 1000)),
+                            (s.subagents > 0).then(|| format!("{} {}", s.subagents, if s.subagents == 1 { "agent" } else { "agents" })),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ")
                         .into(),
                         state: format!(
                             "{}{}",
-                            if s.attention {
+                            if !s.stuck.is_empty() {
+                                "May be stuck"
+                            } else if s.attention {
                                 "Needs you"
                             } else {
                                 match s.state.as_str() {
@@ -506,16 +543,17 @@ impl Panel {
                                 }
                             },
                             if s.compact_queued {
-                                " · Compact queued"
+                                " · compacts when idle"
                             } else {
                                 ""
                             }
                         )
                         .into(),
-                        ago: age(now_ms().saturating_sub(s.last_event_ms)).into(),
+                        ago: if s.state == "working" { String::new() } else { age(now_ms().saturating_sub(s.last_event_ms)) }.into(),
                         working: s.state == "working",
                         attention: s.attention,
                         queued: s.compact_queued,
+                        activity: s.activity.as_str().into(),
                         error: s.action_error.clone().unwrap_or_default().into(),
                     })
                     .collect(),
@@ -525,7 +563,7 @@ impl Panel {
                 ["claude", "codex"]
                     .into_iter()
                     .filter(|p| state.settings.wants(p))
-                    .map(|p| provider(state, p))
+                    .map(|p| provider(state, p, clock_24))
                     .collect(),
             );
             let oldest = state
@@ -552,7 +590,7 @@ impl Panel {
                         if newest > stamp {
                             ""
                         } else {
-                            "Could not update usage. Try Refresh again."
+                            "Could not update usage. Press Refresh to try again."
                         }
                         .into(),
                     );
@@ -564,20 +602,20 @@ impl Panel {
                 .set_refreshing(self.refresh.is_some());
             let mut alerts: Vec<PanelAlert> = Vec::new();
             for a in &state.alerts {
-                let text = format!("{} · {}", a.title, a.body);
                 if let Some(last) = alerts.last_mut().filter(|last| {
-                    !last.queued && !a.queued && last.text == text && last.provider == a.provider
+                    !last.queued && !a.queued && last.title == a.title && last.text == a.body && last.provider == a.provider
                 }) {
                     last.count += 1;
                     continue;
                 }
                 alerts.push(PanelAlert {
                     time: chrono::DateTime::from_timestamp_millis(a.ts as i64)
-                        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                        .map(|t| moment(t.with_timezone(&chrono::Local), chrono::Local::now(), clock_24))
                         .unwrap_or_default()
                         .into(),
                     provider: a.provider.as_str().into(),
-                    text: text.into(),
+                    title: a.title.as_str().into(),
+                    text: a.body.as_str().into(),
                     queued: a.queued,
                     count: 1,
                 });
@@ -604,9 +642,13 @@ impl Panel {
             self.sync_fields(panel);
         }
     }
+    /// A refused entry never reached the draft. It stops Save once, so it is noticed; the next Save keeps what is shown.
+    fn refused(&mut self) -> Option<String> {
+        std::mem::take(&mut self.errors).into_values().next().filter(|_| self.draft.dirty())
+    }
     fn save(&mut self, services: &crate::panel_services::Services) -> Result<(), String> {
-        if let Some(error) = self.errors.values().next() {
-            return Err(error.clone());
+        if let Some(error) = self.refused() {
+            return Err(error);
         }
         // Merge, registration and publication share the host lock. A concurrent
         // tray/drag update cannot land between the merge and the final assignment.
@@ -721,15 +763,23 @@ pub(crate) fn transaction(
     }
     Ok(())
 }
-pub fn age(ms: u64) -> String {
-    let seconds = (ms as f64 / 1000.).round();
-    if seconds < 60. {
-        format!("{seconds:.0}s")
-    } else if seconds < 3600. {
-        format!("{:.0}m", (seconds / 60.).round())
-    } else {
-        format!("{:.0}h", (seconds / 3600.).round())
+/// How long ago, as a person says it.
+fn age(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=1439 => format!("{} h ago", minutes / 60),
+        1440..=2879 => "yesterday".into(),
+        _ => format!("{} days ago", minutes / 1440),
     }
+}
+/// A clock time, with the day when it is not today.
+fn moment(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>, clock_24: bool) -> String {
+    let clock = if clock_24 { "%H:%M" } else { "%-I:%M %p" };
+    let days = (at.date_naive() - now.date_naive()).num_days().abs();
+    let day = if days == 0 { "" } else if days < 7 { "%a " } else { "%-d %b " };
+    at.format(&format!("{day}{clock}")).to_string()
 }
 fn usage_age(stamp: u64, now: u64) -> String {
     let minutes = now.saturating_sub(stamp) / 60000;
@@ -739,7 +789,7 @@ fn usage_age(stamp: u64, now: u64) -> String {
         format!("Updated {minutes} min ago")
     }
 }
-fn provider(state: &nubi_core::state::Inner, name: &str) -> NotchProvider {
+fn provider(state: &nubi_core::state::Inner, name: &str, clock_24: bool) -> NotchProvider {
     let mut row = crate::notch::models::provider_row(state, name, now_ms());
     let usage = state.usage.get(name);
     row.status = String::new().into();
@@ -751,14 +801,14 @@ fn provider(state: &nubi_core::state::Inner, name: &str) -> NotchProvider {
                 .map(|w| crate::UsageWindow {
                     percent: w.used_percent.clamp(0., 100.) as f32,
                     label: match w.label.as_str() {
-                        "5h" => "Last 5 hours",
+                        "5h" => "This session",
                         "7d" => "This week",
                         "7d Opus" => "This week, Opus",
                         "7d Sonnet" => "This week, Sonnet",
                         s => s,
                     }
                     .into(),
-                    reset: reset(w.resets_at).into(),
+                    reset: reset(w.resets_at, chrono::Local::now(), clock_24).into(),
                 })
                 .collect(),
         );
@@ -766,13 +816,14 @@ fn provider(state: &nubi_core::state::Inner, name: &str) -> NotchProvider {
         // windows keep their last update time even if a subsequent read fails.
         row.message = String::new().into();
         if usage.windows.is_empty() {
+            let who = if name == "claude" { "Claude" } else { "Codex" };
             row.status = match usage.status.as_str() {
-                "loading" => "Loading usage...",
-                "needs_auth" => "Sign in again",
-                "no_auth" => "Sign in to see usage",
-                "backoff" => "Waiting to try again",
-                "error" => "Could not update usage",
-                _ => "Usage unavailable",
+                "loading" => "Loading…".into(),
+                "needs_auth" => format!("Sign in to {who} again to see this"),
+                "no_auth" => format!("Sign in to {who} to see this"),
+                "backoff" => "Too many checks. Nubi tries again soon.".into(),
+                "error" => "Could not load. Press Refresh to try again.".into(),
+                _ => format!("{who} does not share its usage right now"),
             }
             .into();
         } else if usage
@@ -786,24 +837,23 @@ fn provider(state: &nubi_core::state::Inner, name: &str) -> NotchProvider {
                 .into();
         }
     } else {
-        row.status = "Loading usage...".into();
+        row.status = "Loading…".into();
     }
 
     row
 }
-fn reset(at: Option<i64>) -> String {
-    let Some(at) = at.filter(|v| *v != 0) else {
+/// The moment a limit starts over: people plan around a time, not a countdown.
+fn reset(at: Option<i64>, now: chrono::DateTime<chrono::Local>, clock_24: bool) -> String {
+    let Some(at) = at.filter(|v| *v != 0).and_then(|v| chrono::DateTime::from_timestamp(v, 0)) else {
         return String::new();
     };
-    let minutes = ((at - chrono::Local::now().timestamp()) as f64 / 60.).round() as i64;
-    if minutes <= 0 {
-        "resetting".into()
-    } else if minutes < 60 {
-        format!("resets in {minutes}m")
-    } else if minutes < 1440 {
-        format!("resets in {}h {}m", minutes / 60, minutes % 60)
+    let at = at.with_timezone(&chrono::Local);
+    if at <= now {
+        "Resets now".into()
+    } else if at.date_naive() == now.date_naive() {
+        format!("Resets at {}", moment(at, now, clock_24))
     } else {
-        format!("resets in {}d", (minutes as f64 / 1440.).round())
+        format!("Resets {}", moment(at, now, clock_24))
     }
 }
 fn capture(text: &str, control: bool, alt: bool, shift: bool, meta: bool) -> Option<String> {
@@ -917,7 +967,7 @@ fn bridge(
     let notch = services.notch.clone();
     data.on_hold(move |id, held| {
         if let Ok(id) = id.parse() {
-            notch.borrow_mut().panel_hold(id, held);
+            notch.borrow_mut().window_hold(crate::notch::Surface::Panel, id, held);
         }
     });
 }

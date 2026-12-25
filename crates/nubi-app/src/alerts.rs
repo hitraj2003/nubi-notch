@@ -9,9 +9,13 @@ use crate::{
 use nubi_core::{host::with, state::Alert};
 use slint::ComponentHandle;
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeSet, VecDeque},
+    rc::Rc,
     time::Instant,
 };
+
+const SHOWN_MS: u64 = 4500;
 
 #[derive(Default)]
 struct Queue {
@@ -33,6 +37,10 @@ impl Queue {
             self.ready.push_back(alert);
         }
     }
+    /// Pointing at an alert keeps it, and leaves a second to come back to it.
+    fn pointed(&mut self, now: u64) {
+        self.current = self.current.map(|since| since.max(now.saturating_sub(SHOWN_MS - 1000)));
+    }
     fn tick(&mut self, now: u64, pending: &BTreeSet<String>) -> Change {
         let mut retained = Vec::new();
         for (due, alert) in self.delayed.drain(..) {
@@ -49,7 +57,7 @@ impl Queue {
         self.delayed = retained;
         if self
             .current
-            .is_some_and(|since| now.saturating_sub(since) >= 4500)
+            .is_some_and(|since| now.saturating_sub(since) >= SHOWN_MS)
         {
             self.current = None;
             self.next_at = now + 600;
@@ -89,6 +97,10 @@ pub struct Alerts {
     content_at: u64,
     icon_since: u64,
     closing: Option<u64>,
+    /// The session the shown alert is about.
+    /// The flag: a click answers it in the notch; else it opens the terminal.
+    session: Rc<RefCell<Option<(String, bool)>>>,
+    clicked: Rc<Cell<bool>>,
 }
 impl Alerts {
     pub fn new(host: NativeHost) -> Self {
@@ -105,6 +117,8 @@ impl Alerts {
             content_at: u64::MAX,
             icon_since: u64::MAX,
             closing: None,
+            session: Rc::default(),
+            clicked: Rc::default(),
         }
     }
     pub fn push(&mut self, alert: Alert) {
@@ -115,31 +129,38 @@ impl Alerts {
         if self.surface.is_none() {
             let ui = NativeAlert::new().map_err(|e| e.to_string())?;
             let host = self.host.clone();
-            ui.on_open_settings(move || {
-                let _ = host.post(UiEvent::Activate(Action::Settings));
+            let session = self.session.clone();
+            let clicked = self.clicked.clone();
+            ui.on_activated(move || {
+                clicked.set(true);
+                let jumped = session.borrow().as_ref().is_some_and(|(key, answers)| {
+                    if *answers {
+                        host.post(UiEvent::OpenSession(key.clone())).is_ok()
+                    } else {
+                        crate::notch::actions::session_action(&host, key, "jump").is_ok()
+                    }
+                });
+                // No session, or its terminal is gone: Nubi's own window still has the news.
+                if !jumped {
+                    let _ = host.post(UiEvent::Activate(Action::Settings));
+                }
             });
             self.surface = Some(Surface { popup: None, ui });
         }
         let ui = &self.surface.as_ref().ok_or("alert surface unavailable")?.ui;
         let settings = with(&self.host, |state| state.settings.clone());
-        crate::ui::apply_theme(ui.global::<Theme>(), &settings.notch_theme);
-        ui.global::<Theme>()
-            .set_notch_accent(settings.notch_accent.as_str().into());
+        // The message is about one agent, so it has the color of that one.
+        let provider = with(&self.host, |state| alert.session_key.as_ref().and_then(|key| state.sessions.get(key)).map_or_else(|| crate::surface::follows(state), |session| session.provider.clone()));
+        crate::surface::apply(ui.global::<Theme>(), &settings, &provider);
         ui.global::<Theme>()
             .set_reduced(settings.reduce_motion || crate::native::system_reduced_motion());
-        ui.set_heading(
-            format!(
-                "{} · {}",
-                if alert.provider == "codex" {
-                    "Codex"
-                } else {
-                    "Claude"
-                },
-                alert.title
-            )
-            .into(),
-        );
-        ui.set_message(crate::alert_text::card_body(&alert.body).into());
+        let (heading, message) = with(&self.host, |state| crate::alert_text::words(state, &alert));
+        ui.set_heading(heading.into());
+        ui.set_message(crate::alert_text::card_body(&message).into());
+        ui.set_jumps(alert.session_key.is_some());
+        let answers = !matches!(alert.kind.as_str(), "permission" | "question");
+        *self.session.borrow_mut() = alert.session_key.clone().map(|key| (key, answers));
+        self.clicked.set(false);
         fit_body(ui);
         ui.set_kind(alert.kind.into());
         if let Some(popup) = &self
@@ -191,6 +212,10 @@ impl Alerts {
                 .map(|item| item.session_key.clone())
                 .collect()
         });
+        // An alert that did its job leaves.
+        if self.clicked.take() && self.queue.current.is_some() {
+            self.queue.current = Some(now.saturating_sub(SHOWN_MS));
+        }
         match self.queue.tick(now, &pending) {
             Change::Show(alert) => {
                 if let Err(error) = self.show(alert.clone(), now) {
@@ -287,7 +312,15 @@ impl Alerts {
             ui.set_content_scale(self.content.scale.x as f32);
             self.content_images.draw(ui, self.content.blur.x);
             if let Some(popup) = &surface.popup {
-                popup.update(if self.queue.current.is_some() {
+                let shown = self.queue.current.is_some();
+                let theme = ui.global::<Theme>();
+                let cut = (shown && theme.get_skinned() && theme.get_skin().blur && self.shape[3].x > 0.5).then(|| {
+                    let scale = ui.window().scale_factor();
+                    let inside = [ui.get_hit_x() + 1., ui.get_hit_y() + 1., ui.get_hit_width() - 2., ui.get_hit_height() - 2.];
+                    (inside.map(|value| value * scale), 19. * ui.get_pill_scale() * scale)
+                });
+                crate::backdrop::under(crate::backdrop::MESSAGE, crate::ui::hwnd(ui.window()).unwrap_or_default(), cut);
+                let over = popup.update(if shown {
                     [
                         f64::from(ui.get_hit_x()),
                         f64::from(ui.get_hit_y()),
@@ -297,6 +330,9 @@ impl Alerts {
                 } else {
                     [0.; 4]
                 });
+                if over && !self.clicked.get() {
+                    self.queue.pointed(now);
+                }
             }
             if self
                 .closing
@@ -341,6 +377,18 @@ mod tests {
         assert!(matches!(queue.tick(5000, &pending), Change::Close));
         assert!(matches!(queue.tick(5599, &pending), Change::None));
         assert!(matches!(queue.tick(5600, &pending), Change::Show(_)));
+    }
+    #[test]
+    fn an_alert_under_the_pointer_stays() {
+        let mut queue = Queue::default();
+        let pending = BTreeSet::new();
+        queue.push(alert("done"), 0);
+        assert!(matches!(queue.tick(0, &pending), Change::Show(_)));
+        queue.pointed(200);
+        assert_eq!(queue.current, Some(0), "an early visit does not shorten or stretch it");
+        queue.pointed(6000);
+        assert!(matches!(queue.tick(6999, &pending), Change::None));
+        assert!(matches!(queue.tick(7000, &pending), Change::Close));
     }
     #[test]
     fn resolved_request_alerts_wait_400_ms_and_normal_alerts_can_overtake() {
@@ -426,10 +474,10 @@ mod render_tests {
                 ui.set_message(message.into());
                 super::fit_body(&ui);
                 let fit = ui.get_body_fit();
-                assert!(fit <= 256.);
+                assert!(fit <= ui.get_body_room());
                 ui.set_fit_probe(fit - 1.);
                 assert!(ui.get_probe_height() > ui.get_wrap_height(), "1px narrower must add a line");
-                ui.set_body_fit(256.);
+                ui.set_body_fit(ui.get_body_room());
                 ui.set_pill_width(ui.get_natural_width());
                 ui.set_pill_height(natural_height);
                 assert_eq!(ui.get_hit_x(), 200.);
@@ -474,6 +522,34 @@ mod render_tests {
                     .unwrap();
             }
         }
+        // The two shapes people see most: a session that finished, and one that asks.
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+        ui.global::<Theme>().set_scale(1.);
+        window.set_size(slint::PhysicalSize::new(720, 160));
+        for (name, heading, message, kind) in [
+            ("done", "billing-api finished", "All 31 tests pass.", "done"),
+            ("asks", "billing-api needs your OK", "Asks to run git push origin main --force-with-lease and then docker compose up", "permission"),
+        ] {
+            for dark in [true, false] {
+                ui.global::<Theme>().set_dark(dark);
+                ui.set_heading(heading.into());
+                ui.set_message(message.into());
+                ui.set_kind(kind.into());
+                ui.set_jumps(true);
+                super::fit_body(&ui);
+                ui.set_pill_width(ui.get_natural_width());
+                ui.set_pill_height(ui.get_natural_height());
+                let shot = ui.window().take_snapshot().unwrap();
+                let image = image::RgbImage::from_fn(720, 160, |x, y| {
+                    let at = ((y * 720 + x) * 4) as usize;
+                    let pixels = shot.as_bytes();
+                    let mix = |c: u8| c.saturating_add((u16::from(255 - pixels[at + 3]) * 110 / 255) as u8);
+                    image::Rgb([mix(pixels[at]), mix(pixels[at + 1]), mix(pixels[at + 2])])
+                });
+                image::imageops::crop_imm(&image, 180, 0, 360, 100).to_image()
+                    .save(folder.join(format!("jump-{name}-{}.png", if dark { "dark" } else { "light" }))).unwrap();
+            }
+        }
         ui.hide().unwrap();
     }
 }
@@ -494,16 +570,17 @@ fn icon_progress(time: f64) -> f64 {
     1. - (1. - (low + high) / 2.).powi(3)
 }
 
-/// Narrowest body width (1px steps) that keeps the line count of a 256px body, so the pill
+/// Narrowest body width (1px steps) that keeps the line count of the widest body, so the pill
 /// hugs the longest line. One-line bodies use their natural width.
 pub(crate) fn fit_body(ui: &NativeAlert) {
     let natural = ui.get_body_natural();
-    if natural <= 256. {
+    let room = ui.get_body_room();
+    if natural <= room {
         ui.set_body_fit(natural.ceil());
         return;
     }
     let target = ui.get_wrap_height();
-    let (mut lo, mut hi) = (1u32, 256u32);
+    let (mut lo, mut hi) = (1u32, room as u32);
     while lo < hi {
         let mid = (lo + hi) / 2;
         ui.set_fit_probe(mid as f32);

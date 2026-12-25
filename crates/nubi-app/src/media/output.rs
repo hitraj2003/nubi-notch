@@ -55,6 +55,7 @@ pub struct State {
     pub apps: Vec<App>,
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Command {
     Refresh,
     SetDefault(String),
@@ -66,6 +67,38 @@ pub enum Command {
 pub struct Output {
     pub commands: Sender<Command>,
     pub states: Receiver<State>,
+}
+
+/// An output the way people talk about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Described {
+    pub name: String,
+    /// The part of the Windows name that is left, such as the driver.
+    pub detail: String,
+    pub icon: &'static str,
+}
+
+/// Windows says "Headphones (WH-1000XM5 Stereo)" and "Speakers (Realtek(R) Audio)"; people say
+/// "WH-1000XM5" and "Speakers".
+pub fn describe(full: &str) -> Described {
+    let full = full.replace("(R)", "").replace("(TM)", "");
+    let (kind, maker) = match full.split_once(" (") {
+        Some((kind, rest)) if rest.ends_with(')') && !kind.is_empty() => (kind, &rest[..rest.len() - 1]),
+        _ => (full.as_str(), ""),
+    };
+    // A second screen is listed as "2 - LG ULTRAGEAR".
+    let kind = kind.split_once(" - ").filter(|(number, _)| number.chars().all(|digit| digit.is_ascii_digit())).map_or(kind, |(_, name)| name).trim();
+    let lower = kind.to_lowercase();
+    let worn = lower.split(' ').any(|word| word.starts_with("head") || word.starts_with("ear"));
+    let speakers = lower.contains("speaker");
+    let icon = if worn { "head" } else if speakers || lower.contains("digital") { "vol" } else { "pc" };
+    let product = ["Hands-Free AG Audio", "Hands-Free", "Stereo"].iter().fold(maker, |name, tail| name.trim_end_matches(tail).trim());
+    let driver = ["audio", "realtek", "usb", "sound", "nvidia", "intel", "conexant", "synaptics"].iter().any(|word| product.to_lowercase().contains(word));
+    if (worn || speakers) && !product.is_empty() && !driver {
+        Described { name: product.into(), detail: kind.into(), icon }
+    } else {
+        Described { name: kind.into(), detail: product.into(), icon }
+    }
 }
 
 pub fn start() -> Output {
@@ -82,18 +115,20 @@ fn run(commands: &Receiver<Command>, states: &Sender<State>) {
     let Ok(enumerator) = (unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) }) else {
         return;
     };
-    for command in commands {
-        match command {
-            Command::Refresh => {}
-            Command::SetDefault(id) => set_default(&id),
-            Command::SetVolume(name, volume) => {
-                for (_, control) in sessions(&enumerator).into_iter().filter(|(app, _)| *app == name) {
-                    let _ = unsafe { control.SetMasterVolume((volume / 100.).clamp(0., 1.), std::ptr::null()) };
+    while let Ok(first) = commands.recv() {
+        for command in coalesce(std::iter::once(first).chain(commands.try_iter())) {
+            match command {
+                Command::Refresh => {}
+                Command::SetDefault(id) => set_default(&id),
+                Command::SetVolume(name, volume) => {
+                    for (_, control) in sessions(&enumerator).into_iter().filter(|(app, _)| *app == name) {
+                        let _ = unsafe { control.SetMasterVolume((volume / 100.).clamp(0., 1.), std::ptr::null()) };
+                    }
                 }
-            }
-            Command::SetMute(name, muted) => {
-                for (_, control) in sessions(&enumerator).into_iter().filter(|(app, _)| *app == name) {
-                    let _ = unsafe { control.SetMute(muted, std::ptr::null()) };
+                Command::SetMute(name, muted) => {
+                    for (_, control) in sessions(&enumerator).into_iter().filter(|(app, _)| *app == name) {
+                        let _ = unsafe { control.SetMute(muted, std::ptr::null()) };
+                    }
                 }
             }
         }
@@ -101,6 +136,18 @@ fn run(commands: &Receiver<Command>, states: &Sender<State>) {
             return;
         }
     }
+}
+
+/// A drag queues levels faster than Windows applies them: keep only the newest level of each app.
+fn coalesce(commands: impl Iterator<Item = Command>) -> Vec<Command> {
+    let mut kept: Vec<Command> = Vec::new();
+    for command in commands {
+        if let Command::SetVolume(name, _) = &command {
+            kept.retain(|old| !matches!(old, Command::SetVolume(other, _) if other == name));
+        }
+        kept.push(command);
+    }
+    kept
 }
 
 fn read(enumerator: &IMMDeviceEnumerator) -> State {
@@ -206,7 +253,7 @@ fn process_name(pid: u32) -> Option<String> {
         return None;
     }
     let path = String::from_utf16_lossy(&buffer[..size as usize]);
-    let stem = std::path::Path::new(&path).file_stem()?.to_string_lossy().to_string();
+    let stem = super::app_name(&std::path::Path::new(&path).file_stem()?.to_string_lossy());
     let mut chars = stem.chars();
     Some(chars.next()?.to_uppercase().chain(chars).collect())
 }
@@ -218,6 +265,30 @@ mod tests {
     #[test]
     fn current_process_has_a_name() {
         assert!(process_name(std::process::id()).is_some_and(|name| !name.is_empty()));
+    }
+
+    #[test]
+    fn outputs_have_the_names_people_use() {
+        for (full, name, detail, icon) in [
+            ("Speakers (Realtek(R) Audio)", "Speakers", "Realtek Audio", "vol"),
+            ("Headphones (WH-1000XM5 Stereo)", "WH-1000XM5", "Headphones", "head"),
+            ("Headset (WH-1000XM5 Hands-Free AG Audio)", "WH-1000XM5", "Headset", "head"),
+            ("Speakers (JBL Flip 5)", "JBL Flip 5", "Speakers", "vol"),
+            ("2 - LG ULTRAGEAR (NVIDIA High Definition Audio)", "LG ULTRAGEAR", "NVIDIA High Definition Audio", "pc"),
+            ("Headset", "Headset", "", "head"),
+        ] {
+            assert_eq!(describe(full), Described { name: name.into(), detail: detail.into(), icon });
+        }
+    }
+
+    #[test]
+    fn a_drag_keeps_only_the_newest_level_of_each_app() {
+        let volume = |app: &str, level| Command::SetVolume(app.into(), level);
+        let queued = vec![volume("A", 10.), volume("B", 5.), Command::SetMute("A".into(), true), volume("A", 20.), volume("A", 30.)];
+        assert_eq!(
+            coalesce(queued.into_iter()),
+            vec![volume("B", 5.), Command::SetMute("A".into(), true), volume("A", 30.)]
+        );
     }
 
     /// Needs real audio hardware.

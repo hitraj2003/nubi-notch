@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
+import { Glyph } from "kit.slint";
 
-// Ordinary alert pill from ui/overlay.html. Request cards are a separate migration.
+// The toast for a notch that does not carry it itself. It looks and answers like the one in the notch.
 export component NativeAlert inherits Window {
     title: "Nubi alert"; width: 720px; height: 160px;
     no-frame: true; always-on-top: true; background: transparent;
@@ -8,6 +9,10 @@ export component NativeAlert inherits Window {
     in property <string> heading;
     in property <string> message;
     in property <string> kind;
+    // A click opens the session in its terminal; an arrow says so.
+    in property <bool> jumps;
+    private property <bool> answers: root.jumps && root.kind != "permission" && root.kind != "question";
+    private property <bool> warns: root.kind == "permission" || root.kind == "question" || root.kind == "stuck" || root.kind == "stopped" || root.kind == "limit";
     in property <float> pill-width: 120;
     in property <float> pill-height;
     in property <float> pill-scale: 0.8;
@@ -28,14 +33,17 @@ export component NativeAlert inherits Window {
     private property <float> visual-height: capture-content ? natural-height : pill-height;
     private property <float> visual-scale: capture-content ? 1 : pill-scale;
     // Body hugs its text: Rust (`alert_fit::fit_body`) searches the narrowest width, to 1px,
-    // that keeps the 256px line count, so no space remains after the longest line.
-    in property <length> body-fit: min(body-width-measure.preferred-width, 256px);
-    in property <length> fit-probe: 256px;
+    // that keeps the line count at `body-room`, so no space remains after the longest line.
+    in property <length> body-fit: min(body-width-measure.preferred-width, root.body-room);
+    in property <length> fit-probe: root.body-room;
+    // Icon with its insets, then the end inset with or without the arrow. 320px is the stated maximum.
+    private property <length> around: 40px + (root.jumps ? 40px : 16px);
+    out property <length> body-room: 320px - root.around;
     out property <length> body-natural: body-width-measure.preferred-width;
-    out property <length> wrap-height: wrap-256.preferred-height;
+    out property <length> wrap-height: wrapped.preferred-height;
     out property <length> probe-height: probe.preferred-height;
-    out property <float> natural-width: min(320px, 64px + max(title-measure.preferred-width, root.body-fit)) / 1px;
-    private property <length> text-width: root.natural-width * 1px - 64px;
+    out property <float> natural-width: min(320px, root.around + max(title-measure.preferred-width, root.body-fit)) / 1px;
+    private property <length> text-width: root.natural-width * 1px - root.around;
     private property <int> body-lines: root.heading == "" ? 3 : 2;
     private property <length> title-height: root.heading == "" ? 0px : title-measure.preferred-height;
     private property <length> body-height: root.message == "" ? 0px : body-measure.preferred-height;
@@ -46,12 +54,12 @@ export component NativeAlert inherits Window {
     out property <float> hit-y: pill.y / 1px;
     out property <float> hit-width: pill.width / 1px;
     out property <float> hit-height: pill.height / 1px;
-    callback open-settings();
+    callback activated();
     title-measure := Text { text: root.heading; font-size: 13px; font-weight: 600; opacity: 0; }
-    body-width-measure := Text { text: root.message; font-size: 11px; font-weight: 600; opacity: 0; }
-    wrap-256 := Text { width: 256px; text: root.message; font-size: 11px; font-weight: 600; wrap: word-wrap; opacity: 0; }
-    probe := Text { width: root.fit-probe; text: root.message; font-size: 11px; font-weight: 600; wrap: word-wrap; opacity: 0; }
-    body-measure := Text { width: root.text-width; text: root.message; font-size: 11px; font-weight: 600; wrap: word-wrap;
+    body-width-measure := Text { text: root.message; font-size: 12px; opacity: 0; }
+    wrapped := Text { width: root.body-room; text: root.message; font-size: 12px; wrap: word-wrap; opacity: 0; }
+    probe := Text { width: root.fit-probe; text: root.message; font-size: 12px; wrap: word-wrap; opacity: 0; }
+    body-measure := Text { width: root.text-width; text: root.message; font-size: 12px; wrap: word-wrap;
         max-lines: root.body-lines; overflow: elide; opacity: 0; }
     pill := Rectangle {
         width: root.visual-width * root.visual-scale * 1px;
@@ -59,22 +67,28 @@ export component NativeAlert inherits Window {
         x: (root.width - self.width) / 2;
         y: 12px + root.visual-height * (1 - root.visual-scale) / 2 * 1px;
         opacity: root.capture-content ? 1 : clamp(root.pill-opacity, 0, 1);
-        if !root.capture-content : Rectangle { width: 100%; height: 100%;
+        // The shadow lies under the whole pill, so it would show through a see-through one.
+        if !root.capture-content && !(Theme.skinned && Theme.skin.see-through) : shadow := Rectangle { width: 100%; height: 100%;
+        // A low pill meets in its middle: overlapping slices drew a dark band there.
+        private property <length> half: min(32px, pill.height / 2);
         for row in [0,1,2]: Rectangle {
-            y: row == 0 ? -80px : row == 1 ? 32px : pill.height - 32px;
-            height: row == 1 ? max(0px, pill.height - 64px) : 112px;
+            y: row == 0 ? -80px : row == 1 ? shadow.half : pill.height - shadow.half;
+            height: row == 1 ? max(0px, pill.height - 2 * shadow.half) : 80px + shadow.half;
             for column in [0,1,2]: Image {
                 x: column == 0 ? -80px : column == 1 ? 32px : pill.width - 32px;
                 width: column == 1 ? max(0px, pill.width - 64px) : 112px; height: parent.height;
                 source: Theme.dark ? @image-url("../assets/overlay-shadow-dark.png") : @image-url("../assets/overlay-shadow-light.png");
                 source-clip-x: column == 0 ? 0 : column == 1 ? 336 : 339;
-                source-clip-y: row == 0 ? 0 : row == 1 ? 336 : 339;
-                source-clip-width: column == 1 ? 3 : 336; source-clip-height: row == 1 ? 3 : 336; image-fit: fill;
+                source-clip-y: row == 0 ? 0 : row == 1 ? 336 : 339 + round(3 * (32 - shadow.half / 1px));
+                source-clip-width: column == 1 ? 3 : 336; source-clip-height: row == 1 ? 3 : round(3 * (80 + shadow.half / 1px)); image-fit: fill;
             }
         }
         }
         if !root.capture-content : Rectangle {
-            width: 100%; height: 100%; background: Theme.notch-bg; border-radius: 28px * root.visual-scale;
+            width: 100%; height: 100%; border-radius: 20px * root.visual-scale;
+            background: !Theme.skinned ? Theme.notch-bg : Theme.skin.mica ? @linear-gradient(90deg, Theme.skin.wall1 0%, Theme.skin.wall3 50%, Theme.skin.wall5 100%)
+                : Theme.skin.fade ? Theme.skin.page : @linear-gradient(180deg, Theme.ground-from 0%, Theme.ground-to 85%);
+            border-width: Theme.skinned ? Theme.pixel : 0px; border-color: Theme.skin.fade ? Theme.notch-ink-12 : Theme.edge;
             Rectangle {
                 width: 100%; height: 100%; border-radius: parent.border-radius;
                 background: alert-touch.pressed ? Theme.notch-ink-14 : alert-touch.has-hover ? Theme.notch-ink-12 : transparent;
@@ -83,18 +97,19 @@ export component NativeAlert inherits Window {
         }
         if root.capture-content || !root.has-raster : Rectangle { x: 14px * root.visual-scale; width: max(0px, parent.width - 28px * root.visual-scale); height: parent.height;
             opacity: root.capture-content ? 1 : clamp(root.content-opacity, 0, 1);
-            Image { x: 2px * root.visual-scale; y: (parent.height - self.height) / 2;
-                width: 20px * root.visual-scale; height: self.width;
-                source: root.kind == "done" ? @image-url("../assets/notch-alert-success.svg") : root.kind == "permission" ? @image-url("../assets/notch-alert-warning.svg") : @image-url("../assets/notch-alert-info.svg");
-                colorize: root.kind == "done" ? Theme.ok : root.kind == "permission" ? Theme.warn : Theme.info;
+            Image { x: 0px; y: (parent.height - self.height) / 2;
+                width: 16px * root.visual-scale; height: self.width;
+                source: root.kind == "done" ? @image-url("../assets/notch-alert-success.svg") : root.warns ? @image-url("../assets/notch-alert-warning.svg") : @image-url("../assets/notch-alert-info.svg");
+                colorize: root.kind == "done" ? Theme.ok : root.warns ? Theme.warn : Theme.info;
             }
-            Rectangle { x: 36px * root.visual-scale; y: (parent.height - self.height) / 2;
-                width: max(0px, parent.width - self.x); height: root.text-height * root.visual-scale;
+            Rectangle { x: 26px * root.visual-scale; y: (parent.height - self.height) / 2;
+                width: max(0px, root.text-width * root.visual-scale + 1px); height: root.text-height * root.visual-scale;
                 Text { x: 0px; y: 0px; width: 100%; height: root.title-height * root.visual-scale; text: root.heading; color: Theme.ink;
                     font-size: 13px * root.visual-scale; font-weight: 600; max-lines: 1; overflow: elide; }
                 Text { x: 0px; y: (root.title-height + root.text-gap) * root.visual-scale; width: 100%; height: root.body-height * root.visual-scale; text: root.message; color: Theme.ink-2;
-                    font-size: 11px * root.visual-scale; font-weight: 600; wrap: word-wrap; max-lines: root.body-lines; overflow: elide; }
+                    font-size: 12px * root.visual-scale; wrap: word-wrap; max-lines: root.body-lines; overflow: elide; }
             }
+            if root.jumps : Glyph { x: parent.width - 14px * root.visual-scale; y: (parent.height - self.height) / 2; width: 14px * root.visual-scale; height: self.width; name: root.answers ? "reply" : "out"; ink: Theme.ink-2; }
         }
         if root.has-raster && !root.capture-content : Rectangle {
             width: 100%; height: 100%; clip: true;
@@ -109,7 +124,7 @@ export component NativeAlert inherits Window {
             }
             Image {
                 private property <float> pop: 0.8 + 0.2 * root.icon-progress;
-                x: (root.visual-width * (1 - root.content-scale) / 2 - root.raster-offset-x * root.content-scale * self.pop + 26 * root.content-scale * (1 - self.pop)) * root.visual-scale * 1px;
+                x: (root.visual-width * (1 - root.content-scale) / 2 - root.raster-offset-x * root.content-scale * self.pop + 22 * root.content-scale * (1 - self.pop)) * root.visual-scale * 1px;
                 y: ((root.visual-height - root.natural-height * root.content-scale) / 2 + root.content-y - root.raster-offset-y * root.content-scale * self.pop + root.natural-height / 2 * root.content-scale * (1 - self.pop)) * root.visual-scale * 1px;
                 width: root.raster-width * root.visual-scale * root.content-scale * self.pop * 1px;
                 height: root.raster-height * root.visual-scale * root.content-scale * self.pop * 1px;
@@ -118,8 +133,8 @@ export component NativeAlert inherits Window {
                 accessible-role: none;
             }
         }
-        accessible-role: button; accessible-label: root.heading + ". " + root.message;
-        accessible-action-default => { root.open-settings(); }
-        alert-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }
+        accessible-role: button; accessible-label: root.heading + ". " + root.message; accessible-description: root.answers ? "Reply" : root.jumps ? "Open terminal" : "Open Nubi";
+        accessible-action-default => { root.activated(); }
+        alert-touch := TouchArea { mouse-cursor: pointer; clicked => { root.activated(); } }
     }
 }

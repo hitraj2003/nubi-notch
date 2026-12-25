@@ -18,6 +18,15 @@ No Windows font is copied or redistributed. The UI continues using the installed
 Segoe UI Variable Text family, bundled static Geist faces for figures, and bundled
 JetBrains Mono for code and paths, matching `ui/theme.css`.
 
+Nubi also paints linear gradients in `Path` fills and strokes (`path.rs` `Paint`,
+`lib.rs` `path_paint`). Upstream paints a gradient there as its first color. The
+notch's surfaces and edge line need it. A fixed dither pattern hides bands in dark
+gradients.
+
+`repaint_all` (`lib.rs`) makes the next frame of every window a whole one. The winit
+backend presents only what changed, also when Windows has discarded the picture of a
+window (WM_PAINT with an update region). The rest then stayed see-through.
+
 Validate renderer upgrades with the native typography render test at 100%, 125%,
 150%, and 175% DPI in both themes. Those images measure raster output, not visual
 parity with DirectWrite or the installed application. Remove the patch if a

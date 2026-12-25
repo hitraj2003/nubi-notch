@@ -1,107 +1,199 @@
-// Music tab (Controls stage C): player on the left, synced lyrics on the right.
-// Plan: docs/plans/2026-11-29-controls-native.md, stage C. Data: media-data.slint.
+// Music tab: the cover and title first. Lyrics or sound output open beside the player (under it on a side edge).
 import { Theme } from "theme.slint";
 import { MediaData } from "media-data.slint";
-import { CtlIcon } from "controls.slint";
+import { CtlIcon, DeviceRow, Tip } from "controls.slint";
+import { NotchData } from "notch-data.slint";
+import { Hint } from "parity-widgets.slint";
+import { ControlsData } from "controls-data.slint";
+import { Kit, Press, Round, Divider, Quiet } from "kit.slint";
 
-component RoundButton inherits Rectangle {
+// A round button with a filled media icon.
+component Icon inherits Press {
     in property <string> icon;
-    in property <string> label;
-    in property <length> size: 36px;
-    in property <length> glyph: 18px;
-    in property <bool> filled;
+    in property <length> size: 32px;
+    in property <length> glyph: 16px;
     in property <bool> on;
-    callback clicked();
-    width: self.size; height: self.size; border-radius: self.size / 2;
-    background: root.filled ? Theme.ctl-on : root.on ? Theme.row-hover : touch.pressed ? Theme.row-hover : touch.has-hover ? Theme.row : transparent;
-    animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
-    transform-scale: touch.pressed && !Theme.reduced ? 0.92 : 1;
-    animate transform-scale { duration: Theme.reduced ? 0ms : 200ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    in property <bool> bright;
+    width: root.size; height: root.size; border-radius: root.size / 2; shrink: 0.9;
+    rest: root.on ? Theme.ctl-on : transparent; over: root.on ? Theme.ctl-on : Theme.ctl-tile-press;
+    changed focused => { if self.focused { NotchData.focus-y = self.absolute-position.y; } }
     CtlIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: root.glyph; height: root.glyph;
-        name: root.icon; colorize: root.filled ? Theme.ctl-on-ink : root.on ? Theme.ink : Theme.ink-2; }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    accessible-role: button; accessible-label: root.label; accessible-action-default => { root.clicked(); }
+        name: root.icon; colorize: root.on ? Theme.ctl-on-ink : root.bright || root.hot ? Theme.ink : Theme.ink-2; }
 }
+
+// A thin level line that thickens and shows its knob under the pointer.
+component Line inherits Rectangle {
+    in property <float> level;
+    in property <bool> hot;
+    in property <color> ink: Theme.ink;
+    height: 16px;
+    Rectangle { x: 0px; y: (parent.height - self.height) / 2; width: 100%; height: root.hot ? 6px : 4px; border-radius: self.height / 2; background: Theme.track;
+        border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
+        animate height { duration: Theme.reduced ? 0ms : 180ms; }
+        Rectangle { x: 0px; y: 0px; width: parent.width * root.level; height: parent.height; border-radius: self.height / 2; background: root.ink; }
+    }
+    Rectangle { x: clamp(root.width * root.level - 6px, 0px, root.width - 12px); y: 2px; width: 12px; height: 12px; border-radius: 6px; background: root.ink; opacity: root.hot ? 1 : 0;
+        animate opacity { duration: Theme.reduced ? 0ms : 180ms; } }
+}
+
+// A volume: click, drag, wheel or arrow keys. 0..100.
+component Fader inherits Rectangle {
+    in property <float> level;
+    in property <bool> muted;
+    in property <string> label;
+    callback put(float);
+    // While dragging, show the pointer value instead of the last reading.
+    out property <float> shown: drag.pressed ? clamp(100 * drag.mouse-x / root.width, 0, 100) : root.level;
+    height: 32px;
+    Line { x: 0px; y: 8px; width: 100%; level: root.shown / 100; hot: drag.has-hover || drag.pressed; ink: root.muted ? Theme.ink-3 : Theme.ink; }
+    drag := TouchArea { mouse-cursor: pointer;
+        moved => { if self.pressed { root.put(clamp(100 * self.mouse-x / root.width, 0, 100)); } }
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.put(clamp(100 * self.mouse-x / root.width, 0, 100)); } }
+    }
+    // Arrow keys move the level by 2, like the Windows volume keys.
+    keys := FocusScope { width: 0px; height: 0px;
+        focus-gained => { NotchData.focus-y = root.absolute-position.y; }
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow { root.put(min(100, root.level + 2)); return accept; }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.put(max(0, root.level - 2)); return accept; }
+            return reject;
+        }
+    }
+    if keys.has-focus && Kit.keys : Rectangle { x: -6px; y: 4px; width: parent.width + 12px; height: 24px; border-radius: 12px; border-width: Theme.pixel * 2; border-color: Theme.info; }
+    accessible-role: slider; accessible-label: root.label; accessible-value: round(root.level) + "%";
+    accessible-value-minimum: 0; accessible-value-maximum: 100; accessible-value-step: 2;
+    accessible-action-increment => { root.put(min(100, root.level + 2)); }
+    accessible-action-decrement => { root.put(max(0, root.level - 2)); }
+}
+
+component Time inherits Text { height: 16px; width: 38px; color: Theme.ink-2; font-family: Theme.num; font-size: 11px; vertical-alignment: center; } // Fits "59:59".
 
 export component MusicPane inherits Rectangle {
     in property <bool> side;
-    // Player column: full width when lyrics are hidden or the notch is on a side edge.
-    // The side slot holds lyrics or the sound output panel, never both.
-    private property <bool> lyrics-shown: MediaData.show-lyrics || MediaData.show-output;
+    // Escape closes the output panel and puts focus back on the button that opened it.
+    public function close-output() { MediaData.show-output = false; output-button.take-focus(); }
+    // The panel holds lyrics or the sound output, never both.
+    private property <bool> panel-shown: MediaData.active && (MediaData.show-lyrics || MediaData.show-output);
     private property <bool> synced: MediaData.lyrics-state == 1;
-    private property <length> player-width: root.side || !root.lyrics-shown ? root.width : min(root.width, 320px);
-    private property <length> player-height: play.y + play.height;
-    // Lyrics sit beside the player at its height, or under it on a side edge.
-    out property <length> content-height: root.side && root.lyrics-shown ? root.player-height * 2 + 12px : root.player-height;
+    // Loading keeps the lyrics' room, so the notch does not resize twice per song.
+    private property <bool> words-only: !MediaData.show-output && MediaData.lyrics-state >= 3;
+    // Large cover with everything beside it; with a panel open or on a side edge, a smaller cover and everything under it.
+    private property <bool> large: !root.side && !root.panel-shown;
+    private property <float> grown: root.large ? 1 : 0;
+    animate grown { duration: Theme.reduced ? 0ms : 380ms; easing: Kit.settle; }
+    pure function between(small: length, big: length) -> length { return small + (big - small) * root.grown; }
+    private property <length> small-cover: root.side ? 96px : 72px;
+    private property <length> volume-room: ControlsData.volume-known ? 44px : 0px;
+    private property <length> player-height: (root.large ? 132px : root.small-cover + 88px) + root.volume-room; // Cover, seek line and transport.
+    private property <length> art-size: root.between(root.small-cover, 132px);
+    private property <length> words-x: root.art-size + root.between(14px, 20px);
+    private property <length> seek-x: root.words-x * root.grown;
+    private property <length> seek-y: root.between(root.small-cover + 12px, 58px);
+    private property <length> play-y: root.between(root.small-cover + 40px, 84px);
+    private property <length> panel-hug: root.words-only ? message.preferred-width : 315px; // About six words of lyrics a line, and the window's limit.
+    private property <length> panel-width: root.side ? root.width : root.panel-hug;
+    private property <length> player-width: root.side || !root.panel-shown ? root.width : root.width - root.panel-width - 33px;
+    private property <length> output-height: 40px + min(max(1, MediaData.devices.length) * 38px + max(1, MediaData.apps.length) * 34px + 13px, 240px); // About six rows; the rest scrolls.
+    private property <length> panel-height: MediaData.show-output ? max(root.output-height, root.side ? 0px : root.player-height) : !root.side ? root.player-height : root.words-only ? 20px : 168px; // Five lines of lyrics.
+    private property <length> panel-x: root.side ? 0px : root.player-width + 33px;
+    private property <length> panel-y: root.side ? root.player-height + 25px : 0px;
+    out property <length> content-width: !MediaData.active ? min(root.side ? 340px : 420px, empty.width) : root.large ? 452px : root.side ? 320px : 300px + 33px + root.panel-hug; // Seek line long enough to aim at.
+    out property <length> content-height: !MediaData.active ? 64px : root.side ? root.player-height + (root.panel-shown ? 25px + root.panel-height : 0px) : root.panel-shown ? root.panel-height : root.player-height;
+    private property <string> lyrics-note: MediaData.lyrics-state == 0 ? "Finding lyrics…" : MediaData.lyrics-state == 3 ? "No lyrics for this song" : MediaData.lyrics-state == 4 ? "Turn on online lyrics in Settings to see them here" : MediaData.lyrics-state == 5 ? "This one has no words" : "";
+    private property <string> name: MediaData.title != "" ? MediaData.title : MediaData.app != "" ? "Playing in " + MediaData.app : "Playing";
 
-    function clock(seconds: float) -> string {
+    pure function clock(seconds: float) -> string {
         if seconds < 0 { return "0:00"; }
         return floor(seconds / 60) + ":" + (mod(floor(seconds), 60) < 10 ? "0" : "") + mod(floor(seconds), 60);
     }
 
-    // Compact player: art and title, a progress row with times, then the transport row.
-    player := Rectangle {
-        x: root.side || root.lyrics-shown ? 0px : (root.width - self.width) / 2;
-        y: 0px;
-        animate x { duration: Theme.reduced ? 0ms : 250ms; easing: cubic-bezier(0.2, 0, 0, 1); }
-        width: root.player-width; height: root.player-height;
-        art := Rectangle { x: 0px; y: 0px; width: 44px; height: 44px; border-radius: 10px; clip: true; background: Theme.row;
-            if MediaData.has-art : Image { width: parent.width; height: parent.height; source: MediaData.art; image-fit: cover; }
-            if !MediaData.has-art : CtlIcon { x: 12px; y: 12px; width: 20px; height: 20px; name: "music"; colorize: Theme.ink-3; }
-        }
-        Text { x: 56px; y: 4px; width: parent.width - 100px; height: 18px; text: MediaData.title; color: Theme.ink;
-            font-family: Theme.semibold; font-size: 13px; overflow: elide; vertical-alignment: center; }
-        Text { x: 56px; y: 23px; width: parent.width - 100px; height: 16px; text: MediaData.artist; color: Theme.ink-2;
-            font-size: 12px; overflow: elide; vertical-alignment: center; }
-        Text { x: parent.width - 44px; y: 4px; width: 44px; height: 18px; text: MediaData.app; color: Theme.ink-3;
-            font-size: 10px; overflow: elide; horizontal-alignment: right; vertical-alignment: center; }
+    empty := Rectangle { visible: !MediaData.active; x: (parent.width - self.width) / 2; y: 0px; width: 58px + max(first.preferred-width, second.preferred-width); height: 64px;
+        Rectangle { x: 0px; y: 10px; width: 44px; height: 44px; border-radius: 12px; background: Theme.ctl-tile;
+            CtlIcon { x: 12px; y: 12px; width: 20px; height: 20px; name: "music"; colorize: Theme.ink-2; } }
+        first := Text { x: 58px; y: 13px; text: "Nothing is playing"; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 15px; }
+        second := Quiet { x: 58px; y: 34px; text: "Play something in any app to control it here"; font-size: 13px; }
+    }
 
-        // Progress row: elapsed, bar, remaining. Click the bar to seek when the app reports a length.
-        Text { x: 0px; y: 54px; width: 34px; height: 16px; text: root.clock(MediaData.position); color: Theme.ink-3;
-            font-family: Theme.num; font-size: 10px; vertical-alignment: center; }
-        bar := Rectangle { x: 38px; y: 54px; width: parent.width - 76px; height: 16px;
-            private property <float> shown: MediaData.duration > 0 ? clamp(MediaData.position / MediaData.duration, 0, 1) : 0;
-            Rectangle { y: (parent.height - self.height) / 2; height: seek.has-hover ? 6px : 4px; width: parent.width; border-radius: 3px; background: Theme.track;
-                animate height { duration: Theme.reduced ? 0ms : 150ms; }
-                Rectangle { x: 0px; width: parent.width * bar.shown; height: parent.height; border-radius: 3px; background: Theme.ink; }
+    player := Rectangle {
+        visible: MediaData.active; x: 0px; y: 0px; width: root.player-width; height: root.player-height;
+        art := Rectangle { x: 0px; y: 0px; width: root.art-size; height: root.art-size; border-radius: root.art-size * 12 / 64; background: MediaData.has-art ? transparent : Theme.ctl-tile;
+            if MediaData.has-art : Image { width: 100%; height: 100%; source: root.large ? MediaData.art : root.side ? MediaData.art-side : MediaData.art-small; }
+            if !MediaData.has-art : CtlIcon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: root.art-size * 0.34; height: self.width; name: "music"; colorize: Theme.ink-2; }
+        }
+        Rectangle { x: root.words-x; y: 0px; width: parent.width - self.x; height: root.between(root.small-cover, 52px); // The seek line follows.
+            VerticalLayout { alignment: center; spacing: 2px;
+                title := Text { text: root.name; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: root.large ? 21px : 17px; overflow: elide; }
+                if MediaData.artist != "" || (MediaData.app != "" && MediaData.title != "") : Text { text: MediaData.artist == "" ? MediaData.app : MediaData.app == "" ? MediaData.artist : MediaData.artist + " · " + MediaData.app;
+                    color: Theme.ink-2; font-family: Theme.font; font-size: root.large ? 14px : 13px; overflow: elide; }
             }
-            seek := TouchArea { enabled: MediaData.duration > 0; mouse-cursor: MediaData.duration > 0 ? pointer : default;
-                clicked => { MediaData.seek(clamp(self.mouse-x / bar.width, 0, 1) * MediaData.duration); } }
+            // A title that is cut shows in full under the pointer.
+            over := TouchArea { }
+            Tip { x: 0px; y: 0px; width: 100%; height: 100%; text: root.name; active: over.has-hover && title.preferred-width > title.width; }
+        }
+
+        // Seek line: click, or drag and release. Works when the app reports a length.
+        bar := Rectangle { x: root.seek-x; y: root.seek-y; width: parent.width - self.x; height: 16px;
+            private property <bool> known: MediaData.duration > 0;
+            private property <float> shown: seek.pressed ? clamp(seek.mouse-x / seek.width, 0, 1) : self.known ? clamp(MediaData.position / MediaData.duration, 0, 1) : 0;
+            private property <float> at: seek.pressed ? self.shown * MediaData.duration : MediaData.position;
+            Time { x: 0px; y: 0px; text: root.clock(bar.at); }
+            Line { x: 42px; y: 0px; width: parent.width - 84px; level: bar.shown; hot: seek.has-hover || seek.pressed || (seek-keys.has-focus && Kit.keys); }
+            Time { x: parent.width - 38px; y: 0px; text: bar.known ? "-" + root.clock(MediaData.duration - bar.at) : ""; horizontal-alignment: right; }
+            seek := TouchArea { x: 42px; y: -6px; width: parent.width - 84px; height: 28px; enabled: bar.known; mouse-cursor: pointer; // Hit target.
+                clicked => { MediaData.seek(clamp(self.mouse-x / self.width, 0, 1) * MediaData.duration); } }
+            // Arrow keys move five seconds.
+            seek-keys := FocusScope { width: 0px; height: 0px; enabled: bar.known;
+                key-pressed(event) => {
+                    if event.text == Key.RightArrow { MediaData.seek(min(MediaData.duration, MediaData.position + 5)); return accept; }
+                    if event.text == Key.LeftArrow { MediaData.seek(max(0, MediaData.position - 5)); return accept; }
+                    return reject;
+                } }
+            if seek-keys.has-focus && Kit.keys : Rectangle { x: 36px; y: -2px; width: parent.width - 72px; height: 20px; border-radius: 10px; border-width: Theme.pixel * 2; border-color: Theme.info; }
             accessible-role: AccessibleRole.slider; accessible-label: "Position";
             accessible-value: root.clock(MediaData.position) + " of " + root.clock(MediaData.duration);
         }
-        Text { x: parent.width - 34px; y: 54px; width: 34px; height: 16px;
-            text: MediaData.duration > 0 ? "-" + root.clock(MediaData.duration - MediaData.position) : "";
-            color: Theme.ink-3; font-family: Theme.num; font-size: 10px; horizontal-alignment: right; vertical-alignment: center; }
 
-        // Transport row: lyrics at the left end, sound output at the right end.
-        RoundButton { x: 0px; y: 80px; size: 32px; glyph: 16px; icon: "captions"; label: root.lyrics-shown ? "Hide lyrics" : "Show lyrics";
-            on: MediaData.show-lyrics; clicked => { MediaData.show-lyrics = !MediaData.show-lyrics; if MediaData.show-lyrics { MediaData.show-output = false; } } }
-        RoundButton { x: parent.width / 2 - 70px; y: 78px; icon: "prev"; label: "Previous"; clicked => { MediaData.previous(); } }
-        play := RoundButton { x: (parent.width - 40px) / 2; y: 76px; size: 40px; glyph: 22px;
-            icon: MediaData.playing ? "pause" : "play"; label: MediaData.playing ? "Pause" : "Play"; on: false; clicked => { MediaData.play-pause(); } }
-        RoundButton { x: parent.width / 2 + 34px; y: 78px; icon: "next"; label: "Next"; clicked => { MediaData.next(); } }
-        RoundButton { x: parent.width - 32px; y: 80px; size: 32px; glyph: 16px; icon: "airplay"; label: "Sound output"; on: MediaData.show-output; clicked => { MediaData.open-sound-output(); } }
+        // Transport in the middle, lyrics and sound output at the ends.
+        Rectangle { x: root.seek-x; y: root.play-y; width: parent.width - self.x; height: 48px;
+            Icon { x: 0px; y: 8px; icon: "captions"; label: MediaData.show-lyrics ? "Hide lyrics" : "Show lyrics"; hint: MediaData.show-lyrics ? "Hide lyrics" : root.lyrics-note != "" ? root.lyrics-note : "Lyrics";
+                on: MediaData.show-lyrics; clicked => { MediaData.show-lyrics = !MediaData.show-lyrics; if MediaData.show-lyrics { MediaData.show-output = false; } } }
+            Icon { x: parent.width / 2 - 78px; y: 4px; size: 40px; glyph: 22px; bright: true; icon: "prev"; label: "Previous"; clicked => { MediaData.previous(); } }
+            Round { x: (parent.width - 48px) / 2; y: 0px; size: 48px; strong: true; glyph: MediaData.playing ? "pause" : "play"; label: MediaData.playing ? "Pause" : "Play"; clicked => { MediaData.play-pause(); } }
+            Icon { x: parent.width / 2 + 38px; y: 4px; size: 40px; glyph: 22px; bright: true; icon: "next"; label: "Next"; clicked => { MediaData.next(); } }
+            output-button := Icon { x: parent.width - 32px; y: 8px; icon: "airplay"; label: "Sound output"; hint: MediaData.show-output ? "Hide sound output" : "Outputs and app volumes"; on: MediaData.show-output; clicked => { MediaData.open-sound-output(); } }
+        }
+
+        // Volume of the PC, and the output it plays on: a click moves to the next one.
+        if ControlsData.volume-known : Rectangle { x: 0px; y: root.play-y + 60px; width: 100%; height: 32px;
+            Icon { x: 0px; y: 0px; icon: ControlsData.muted ? "muted" : ControlsData.volume < 34 ? "vol-0" : ControlsData.volume < 67 ? "vol-1" : "vol"; label: ControlsData.muted ? "Unmute" : "Mute"; hint: self.label; clicked => { ControlsData.toggle-mute(); } }
+            volume := Fader { x: 42px; y: 0px; width: parent.width - 42px - (MediaData.next-device == "" ? 42px : next-output.width + 12px); level: ControlsData.muted ? 0 : ControlsData.volume; label: "Volume"; put(level) => { ControlsData.set-value("vol", level); } }
+            if MediaData.next-device == "" : Time { x: parent.width - 38px; y: 8px; text: round(volume.shown) + "%"; horizontal-alignment: right; }
+            next-output := Press { visible: MediaData.next-device != ""; enabled: self.visible;
+                x: parent.width - self.width; y: 2px; width: min(132px, device-name.preferred-width + 42px); height: 28px; border-radius: 14px; shrink: 0.95; // The slider keeps most of the row.
+                rest: Theme.ctl-tile; over: Theme.ctl-tile-press; label: "Switch to " + MediaData.next-device; hint: self.label; clicked => { MediaData.use-next-device(); }
+                changed focused => { if self.focused { NotchData.focus-y = self.absolute-position.y; } }
+                CtlIcon { x: 10px; y: 7px; width: 14px; height: 14px; name: MediaData.device-icon; colorize: Theme.ink-2; }
+                device-name := Text { x: 30px; width: parent.width - 42px; height: 100%; text: MediaData.device; color: Theme.ink; font-size: 12px; font-family: Theme.font; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            }
+        }
     }
 
+    if root.panel-shown : Rectangle { x: root.side ? 0px : root.player-width + 16px; y: root.side ? root.player-height + 12px : 0px;
+        width: root.side ? root.width : Theme.pixel; height: root.side ? Theme.pixel : root.panel-height; background: Theme.high-contrast ? Theme.ink : Theme.notch-ink-12; }
+
+    message := Quiet { visible: root.panel-shown && MediaData.show-lyrics && root.lyrics-note != "";
+        x: root.panel-x; y: root.panel-y; width: root.panel-width; height: root.panel-height; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; text: root.lyrics-note; }
+
     // Lyrics: the current line sweeps from dim to bright and stays about a third of the way down.
-    if MediaData.show-lyrics : Rectangle {
-        x: root.side ? 0px : root.player-width + 16px; y: root.side ? root.player-height + 12px : 0px;
-        width: root.side ? root.width : root.width - root.player-width - 16px; height: root.player-height;
-        border-radius: 16px; background: Theme.row; clip: true;
-        if MediaData.lyrics-state != 1 && MediaData.lyrics-state != 2 : Text {
-            width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
-            color: Theme.ink-3; font-size: 12px;
-            text: MediaData.lyrics-state == 0 ? "Finding lyrics…" : MediaData.lyrics-state == 4 ? "Online lyrics are off in Settings"
-                : MediaData.lyrics-state == 5 ? "Instrumental" : "No lyrics available";
-        }
+    if root.panel-shown && MediaData.show-lyrics : Rectangle {
+        x: root.panel-x; y: root.panel-y; width: root.panel-width; height: root.panel-height; clip: true;
         list := Flickable {
-            x: 14px; width: parent.width - 28px; height: parent.height;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
             visible: MediaData.lyrics-state == 1 || MediaData.lyrics-state == 2;
             interactive: !root.synced;
-            content-height: lines.preferred-height + self.height;
-            animate content-y { duration: Theme.reduced ? 0ms : 300ms; easing: cubic-bezier(0.2, 0, 0, 1); }
-            lines := VerticalLayout { y: 14px; spacing: 8px; width: parent.width;
+            content-height: lines.preferred-height + (root.synced ? self.height : 0px);
+            animate content-y { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
+            lines := VerticalLayout { x: 0px; y: 0px; spacing: 12px; width: parent.width;
                 for line[index] in MediaData.lines : Rectangle {
                     private property <bool> current: index == MediaData.current-line;
                     private property <bool> past: root.synced && index < MediaData.current-line;
@@ -109,16 +201,20 @@ export component MusicPane inherits Rectangle {
                         if self.current { list.content-y = min(0px, -(self.y - list.height * 0.3)); }
                     }
                     height: base.preferred-height;
-                    base := Text { width: parent.width; text: line.text == "" ? "♪" : line.text; wrap: word-wrap;
-                        font-family: Theme.semibold; font-size: 15px;
-                        color: !root.synced ? Theme.ink-2 : parent.past ? Theme.ink-2 : Theme.ink-3;
-                        animate color { duration: Theme.reduced ? 0ms : 200ms; } }
+                    // Lines at the edges fade out instead of being cut.
+                    private property <length> top: self.y + list.content-y;
+                    opacity: (Theme.high-contrast && root.synced && !self.current ? 0.7 : 1) * clamp(min(self.top, list.height - self.top - self.height) / 16px + 1, 0, 1);
+                    base := Text { x: 0px; y: 0px; width: parent.width; text: line.text == "" ? "♪" : line.text; wrap: word-wrap;
+                        font-family: Theme.semibold; font-weight: 600; font-size: root.synced ? 18px : 15px;
+                        // What was sung fades; what comes next stays readable.
+                        color: seek-line.has-hover && line.at >= 0 ? Theme.ink : parent.past ? Theme.ink-3 : Theme.ink-2;
+                        animate color { duration: Theme.reduced ? 0ms : 180ms; } }
                     // Sweep: a bright copy clipped to the played part of the line.
                     if index == MediaData.current-line : Rectangle { x: 0px; y: 0px; width: parent.width * MediaData.line-progress; height: parent.height; clip: true;
                         Text { x: 0px; y: 0px; width: base.width; height: base.height; text: base.text; wrap: word-wrap;
-                            font-family: Theme.semibold; font-size: 15px; color: Theme.ink; }
+                            font-family: Theme.semibold; font-weight: 600; font-size: base.font-size; color: Theme.ink; }
                     }
-                    TouchArea { enabled: line.at >= 0; mouse-cursor: line.at >= 0 ? pointer : default;
+                    seek-line := TouchArea { enabled: line.at >= 0; mouse-cursor: line.at >= 0 ? pointer : default;
                         clicked => { MediaData.seek(line.at); } }
                 }
             }
@@ -126,70 +222,37 @@ export component MusicPane inherits Rectangle {
         accessible-role: AccessibleRole.list; accessible-label: "Lyrics";
     }
 
-    // Sound output: pick the output device, or set each app's volume.
-    if MediaData.show-output : Rectangle {
-        x: root.side ? 0px : root.player-width + 16px; y: root.side ? root.player-height + 12px : 0px;
-        width: root.side ? root.width : root.width - root.player-width - 16px; height: root.player-height;
-        border-radius: 16px; background: Theme.row; clip: true;
-        tabs := Rectangle { x: 8px; y: 8px; width: 132px; height: 24px; border-radius: 12px; background: Theme.track;
-            Rectangle { x: MediaData.output-tab * 64px + 2px; y: 2px; width: 64px; height: 20px; border-radius: 10px; background: Theme.row-hover;
-                animate x { duration: Theme.reduced ? 0ms : 200ms; easing: cubic-bezier(0.2, 0, 0, 1); } }
-            for label[index] in ["Output", "Apps"] : Rectangle { x: index * 64px + 2px; y: 2px; width: 64px; height: 20px;
-                Text { width: parent.width; height: parent.height; text: label; font-size: 11px; font-family: Theme.semibold;
-                    horizontal-alignment: center; vertical-alignment: center; color: MediaData.output-tab == index ? Theme.ink : Theme.ink-3; }
-                TouchArea { mouse-cursor: pointer; clicked => { MediaData.output-tab = index; } }
-                accessible-role: AccessibleRole.tab; accessible-label: label; accessible-item-selected: MediaData.output-tab == index;
-                accessible-action-default => { MediaData.output-tab = index; }
-            }
-        }
-        RoundButton { x: parent.width - 32px; y: 6px; size: 28px; glyph: 14px; icon: "gear"; label: "Sound settings";
-            clicked => { MediaData.open-sound-settings(); } }
-        if (MediaData.output-tab == 0 && MediaData.devices.length == 0) || (MediaData.output-tab == 1 && MediaData.apps.length == 0) : Text {
-            y: 38px; width: parent.width; height: parent.height - 38px; horizontal-alignment: center; vertical-alignment: center;
-            color: Theme.ink-3; font-size: 12px; text: MediaData.output-tab == 0 ? "No output devices" : "No apps playing sound";
-        }
-        Flickable { x: 6px; y: 38px; width: parent.width - 12px; height: parent.height - 42px; visible: MediaData.output-tab == 0;
-            VerticalLayout { spacing: 2px;
-                for device in MediaData.devices : Rectangle { height: 26px; border-radius: 8px;
-                    background: device.default ? Theme.row-hover : pick.has-hover ? Theme.row-hover : transparent;
-                    animate background { duration: Theme.reduced ? 0ms : 150ms; }
-                    Text { x: 8px; width: parent.width - 34px; height: parent.height; text: device.name; overflow: elide;
-                        vertical-alignment: center; font-size: 12px; color: device.default ? Theme.ink : Theme.ink-2;
-                        font-family: Theme.font; font-weight: device.default ? 600 : 400; }
-                    if device.default : CtlIcon { x: parent.width - 22px; y: 6px; width: 14px; height: 14px; name: "check"; colorize: Theme.ink; }
-                    pick := TouchArea { mouse-cursor: pointer; clicked => { MediaData.set-default-device(device.id); } }
-                    accessible-role: button; accessible-label: device.name; accessible-checked: device.default;
-                    accessible-action-default => { MediaData.set-default-device(device.id); }
-                }
-            }
-        }
-        Flickable { x: 6px; y: 38px; width: parent.width - 12px; height: parent.height - 42px; visible: MediaData.output-tab == 1;
-            VerticalLayout { spacing: 2px;
-                for app in MediaData.apps : Rectangle { height: 26px;
-                    RoundButton { x: 0px; y: 1px; size: 24px; glyph: 14px; icon: app.muted ? "muted" : "vol"; label: app.muted ? "Unmute " + app.name : "Mute " + app.name;
+    // Sound output: pick the output device, then each app's volume.
+    if root.panel-shown && MediaData.show-output : Rectangle {
+        x: root.panel-x; y: root.panel-y; width: root.panel-width; height: root.panel-height;
+        Quiet { x: 12px; y: 0px; width: parent.width - 50px; height: 32px; text: "Play sound on"; font-family: Theme.font; font-weight: 500; font-size: 13px; vertical-alignment: center; }
+        Icon { x: parent.width - 32px; y: 0px; icon: "gear"; label: "Sound settings"; hint: "Windows sound settings"; clicked => { MediaData.open-sound-settings(); } }
+        Flickable { x: 0px; y: 36px; width: parent.width; height: parent.height - 36px; content-height: outputs.preferred-height;
+            mouse-drag-pan-enabled: false; // A drag moves a slider; the wheel scrolls the list.
+            outputs := VerticalLayout { x: 0px; y: 0px; width: parent.width; spacing: 2px;
+                if MediaData.devices.length == 0 : Quiet { height: 36px; text: ControlsData.volume-known ? "Finding outputs…" : "Connect speakers or headphones"; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                for device in MediaData.devices : DeviceRow { device: device; clicked => { MediaData.set-default-device(device.id); } }
+                VerticalLayout { padding-top: 5px; padding-bottom: 5px; Divider { } }
+                if MediaData.apps.length == 0 : Quiet { height: 32px; text: "Apps show up here while they play"; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                for app in MediaData.apps : Rectangle { height: 32px;
+                    Icon { x: 7px; y: 2px; size: 28px; glyph: 16px; icon: app.muted ? "muted" : "vol"; label: app.muted ? "Unmute " + app.name : "Mute " + app.name;
                         clicked => { MediaData.set-app-mute(app.name, !app.muted); } }
                     // Fixed name column so every app's slider starts at the same x.
-                    app-name := Text { x: 28px; width: 72px; height: parent.height; text: app.name; overflow: elide; vertical-alignment: center;
-                        font-size: 12px; color: app.muted ? Theme.ink-3 : Theme.ink-2; }
-                    slider := Rectangle { x: 104px; width: parent.width - self.x - 8px; height: parent.height;
-                        // While dragging, show the pointer value instead of the last reading.
-                        private property <float> shown: drag.pressed ? clamp(drag.mouse-x / self.width, 0, 1) : app.volume / 100;
-                        Rectangle { y: (parent.height - self.height) / 2; width: parent.width; height: drag.has-hover || drag.pressed ? 6px : 4px;
-                            border-radius: 3px; background: Theme.track;
-                            animate height { duration: Theme.reduced ? 0ms : 150ms; }
-                            Rectangle { x: 0px; width: parent.width * slider.shown; height: parent.height; border-radius: 3px;
-                                background: app.muted ? Theme.ink-3 : Theme.ink; }
-                        }
-                        drag := TouchArea { mouse-cursor: pointer;
-                            moved => { if self.pressed { MediaData.set-app-volume(app.name, clamp(self.mouse-x / slider.width, 0, 1) * 100); } }
-                            pointer-event(event) => { if event.kind == PointerEventKind.down { MediaData.set-app-volume(app.name, clamp(self.mouse-x / slider.width, 0, 1) * 100); } }
-                        }
-                        accessible-role: AccessibleRole.slider; accessible-label: app.name + " volume"; accessible-value: round(app.volume) + "%";
-                        accessible-value-minimum: 0; accessible-value-maximum: 100;
-                    }
+                    Text { x: 40px; width: 98px; height: parent.height; text: app.name; overflow: elide; vertical-alignment: center;
+                        font-family: Theme.font; font-weight: 500; font-size: 13px; color: app.muted ? Theme.ink-3 : Theme.ink; }
+                    fader := Fader { x: 144px; width: parent.width - self.x - 52px; level: app.volume; muted: app.muted; label: app.name + " volume"; put(level) => { MediaData.set-app-volume(app.name, level); } }
+                    Time { x: parent.width - 50px; y: 8px; text: round(fader.shown) + "%"; color: app.muted ? Theme.ink-3 : Theme.ink-2; horizontal-alignment: right; }
                 }
             }
         }
         accessible-role: AccessibleRole.groupbox; accessible-label: "Sound output";
+    }
+
+    // Under its button, or above it where the pane ends.
+    Hint {
+        private property <length> button-y: Kit.tip-y - root.absolute-position.y;
+        x: max(0px, min(Kit.tip-x - root.absolute-position.x, root.width - self.width));
+        y: self.button-y + Kit.tip-height + self.height <= root.height ? self.button-y + Kit.tip-height : max(0px, self.button-y - self.height);
+        text: Kit.tip; active: root.visible && Kit.tip != "";
     }
 }

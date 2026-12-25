@@ -21,7 +21,7 @@ impl ContentImages {
         let key = serde_json::to_string(&(
             ui.get_heading().as_str(),
             ui.get_message().as_str(),
-            ui.get_kind().as_str(),
+            (ui.get_kind().as_str(), ui.get_jumps()),
             ui.global::<Theme>().get_dark(),
             scale,
             ui.window().size().width,

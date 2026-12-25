@@ -1,57 +1,179 @@
 import { Theme } from "theme.slint";
-import { Fixture } from "fixture.slint";
+import { Kit } from "kit.slint";
 import { NotchData, NotchSession, NotchProvider } from "notch-data.slint";
 import { PageMotion, PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay } from "panel-data.slint";
 export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay }
 import { FieldRow, Caption, Heading, TextField } from "panel-fields.slint";
 import { RequestCard } from "notch-cards.slint";
-import { Arc, SourceIcon, Action, Segmented, CssShadow, Hint } from "parity-widgets.slint";
-import { PanelInk, PanelCard, PanelTile, PanelToggle } from "panel-widgets.slint";
-component Meter inherits PanelCard {
-    in property <NotchProvider> provider;
-    height: max(174px,80px + provider.windows.length * 46px);
-    if provider.windows.length > 0 : Arc { x: 20px; y: 27px; width: 120px; height: 120px; radius: 12.916667; stroke: 10.666667; percent: root.provider.windows[0].percent; track: Theme.card-2; ink: root.provider.windows[0].percent >= 70 ? Theme.bad : root.provider.windows[0].percent >= 50 ? Theme.warn : root.provider.provider == "claude" ? Theme.claude : Theme.codex; }
-    if provider.windows.length > 0 : HorizontalLayout {
-        x: 20px; y: 61px; width: 120px; height: 32px; alignment: center;
-        amount := PanelInk { text: round(root.provider.windows[0].percent); font-family: Theme.num; font-size: 28px; font-weight: 500; }
-        PanelInk { text: "%"; font-family: Theme.num; font-size: amount.font-size; font-weight: amount.font-weight + 100; }
+import { SourceIcon, ProviderMark } from "parity-widgets.slint";
+import { Paint, PanelTip, PanelInk, PanelName, PanelPress, PanelButton, PanelRound, PanelToggle, PanelSwitchRow, PanelSwitcher, PanelGroup, PanelSheet, Hair } from "panel-widgets.slint";
+
+component SideItem inherits PanelPress {
+    in property <string> text;
+    in property <string> icon;
+    // Each settings page has a color of its own, so it is found by sight.
+    in property <color> tint: Paint.ink-2;
+    in property <bool> tinted;
+    in property <bool> selected;
+    in property <int> count;
+    // Waiting requests are news; a session count is only a number.
+    in property <bool> alerting;
+    callback chosen();
+    private property <color> ink: Theme.high-contrast && root.selected ? Theme.acc-ink : root.tinted ? root.tint : root.selected || root.hovered ? Theme.ink : Paint.ink-2;
+    height: 36px; border-radius: 12px; shrink: 0.98; reveals: false; label: root.text; // Hit target.
+    over: root.selected ? transparent : Paint.touch; down: root.selected ? #00000029 : Paint.raised;
+    clicked => { glyph.activate(); root.chosen(); }
+    glyph := SourceIcon { x: 11px; y: 9px; width: 18px; height: 18px; name: root.icon; hot: root.hovered; colorize: root.ink;
+        animate colorize { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; } }
+    PanelInk { x: 42px; y: 0px; width: parent.width - 42px - 40px; height: 100%; text: root.text; overflow: elide; font-weight: root.selected ? 600 : 500;
+        color: Theme.high-contrast && root.selected ? Theme.acc-ink : Theme.ink; }
+    if root.count > 0 : Rectangle { x: parent.width - self.width - 9px; y: 8px; width: max(20px, amount.preferred-width + 10px); height: 20px; border-radius: 10px; background: root.alerting ? Paint.bad : transparent;
+        amount := PanelInk { x: 0px; y: 0px; width: 100%; height: 100%; text: root.count; horizontal-alignment: center; font-family: Theme.num; font-size: 12px; font-weight: 600;
+            color: root.alerting ? (Theme.high-contrast ? Theme.contrast-bg : Theme.dark ? black : white) : Theme.high-contrast && root.selected ? Theme.acc-ink : Paint.ink-2; } }
+}
+
+// A line in a group: name and detail on the left, its controls on the right.
+component ListRow inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <string> provider;
+    in property <bool> first;
+    private property <length> start: root.provider == "" ? 20px : 54px;
+    height: words.preferred-height;
+    if !root.first : Hair { }
+    if root.provider != "" : ProviderMark { x: 20px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; provider: root.provider; }
+    words := VerticalLayout { x: root.start; y: 0px; width: parent.width - root.start - ends.preferred-width - 36px; height: self.preferred-height; min-height: 60px; padding-top: 13px; padding-bottom: 13px; alignment: center; spacing: 2px;
+        PanelInk { text: root.text; font-weight: 500; overflow: elide; height: 20px; }
+        if root.detail != "" : Caption { text: root.detail; }
     }
-    if provider.windows.length > 0 : Caption { x: 20px; y: 93px; width: 120px; height: 18px; text: root.provider.windows[0].label == "Last 5 hours" ? "5-hour limit" : root.provider.windows[0].label == "This week" ? "weekly limit" : "used"; horizontal-alignment: center; }
-    VerticalLayout { x: root.provider.windows.length > 0 ? 164px : 20px; y: 20px; width: root.width - self.x - 20px; spacing: 10px;
-        HorizontalLayout { height: 28px; spacing: 10px; PanelTile { provider: root.provider.provider; } PanelInk { text: root.provider.name; font-weight: 500; } }
-        if root.provider.status != "" : Caption { text: root.provider.status; wrap: word-wrap; min-height: 32px; color: Theme.bad; }
-        for window in root.provider.windows : VerticalLayout { spacing: 8px; height: 36px;
-            HorizontalLayout { Caption { text: window.label; } Caption { text: round(window.percent) + "% · " + window.reset; horizontal-alignment: right; } }
-            Rectangle { height: 8px; border-radius: 4px; background: Theme.card-2;
-                Rectangle { x: 0px; y: 0px; width: parent.width * window.percent / 100; height: 8px; border-radius: 4px; background: window.percent >= 70 ? Theme.bad : window.percent >= 50 ? Theme.warn : root.provider.provider == "claude" ? Theme.claude : Theme.codex; }
+    ends := HorizontalLayout { x: parent.width - self.width - 20px; y: (parent.height - 32px) / 2; width: self.preferred-width; height: 32px; spacing: 4px; @children }
+}
+
+component SessionRow inherits Rectangle {
+    in property <NotchSession> session;
+    in property <bool> first;
+    callback close();
+    private property <bool> copied;
+    // What it is doing comes first; the folder and the size of the chat follow.
+    private property <string> detail: root.session.activity + (root.session.context != "" && root.session.activity != "" ? " · " : "") + root.session.context;
+    private property <length> words-width: root.width - 74px - max(state.preferred-width + 24px, actions.preferred-width + 8px);
+    // Children cover the row's own pointer area, so each one counts as the row.
+    private property <bool> hot: face.hovered || face.ringed || copy.hovered || copy.ringed || fresh.hovered || fresh.ringed || compact.hovered || compact.ringed || end.hovered || end.ringed;
+    height: 64px + (root.session.error == "" ? 0px : problem.preferred-height + 12px);
+    if !root.first : Hair { }
+    face := PanelPress { x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 9px; border-radius: 14px; shrink: 0.99; rest: root.hot ? Paint.touch : transparent; down: Paint.raised;
+        label: "Open terminal: " + root.session.name; clicked => { PanelData.action("jump", root.session.key); } }
+    ProviderMark { x: 20px; y: 22px; width: 20px; height: 20px; provider: root.session.provider; }
+    PanelName { x: 54px; y: root.detail == "" ? 22px : 12px; width: root.words-width; height: 20px; text: root.session.name; }
+    Caption { x: 54px; y: 33px; width: root.words-width; height: 18px; text: root.detail; wrap: no-wrap; overflow: elide; }
+    Rectangle { x: parent.width - state.preferred-width - 36px; y: 29px; width: 7px; height: 7px; border-radius: 3.5px; opacity: state.opacity; visible: root.session.working || root.session.attention;
+        background: root.session.attention ? Theme.warn : Theme.ok; }
+    state := Caption { x: parent.width - self.width - 20px; y: 0px; width: self.preferred-width; height: 64px; wrap: no-wrap; text: root.session.state + (root.session.ago == "" ? "" : " · " + root.session.ago); opacity: root.hot ? 0 : 1; color: root.session.attention ? Theme.ink : Paint.ink-2; font-weight: root.session.attention ? 600 : 400;
+        animate opacity { duration: Theme.reduced ? 0ms : 180ms; } }
+    // Always present for the keyboard and screen readers; seen on hover and focus.
+    actions := HorizontalLayout { x: parent.width - self.width - 14px; y: 16px; width: self.preferred-width; height: 32px; opacity: root.hot ? 1 : 0; animate opacity { duration: Theme.reduced ? 0ms : 180ms; }
+        Caption { text: "Open terminal"; wrap: no-wrap; color: Theme.ink; font-weight: 500; }
+        Rectangle { width: 10px; }
+        copy := PanelRound { glyph: root.copied ? "check" : "copy"; label: "Copy path"; hint: root.copied ? "Copied" : "Copy the folder path"; clicked => { PanelData.action("copy-session-path", root.session.key); root.copied = true; } }
+        fresh := PanelRound { glyph: "plus"; label: "New terminal"; hint: "New terminal in this folder"; clicked => { PanelData.action("new", root.session.key); } }
+        compact := PanelRound { glyph: root.session.queued ? "undo" : "compact"; label: root.session.queued ? "Cancel compact" : "Compact"; hint: root.session.queued ? "Do not shorten the chat" : "Shorten the chat to free up room"; clicked => { PanelData.action(root.session.queued ? "cancel-compact" : "compact", root.session.key); } }
+        // Closing cannot be undone: it stands apart.
+        Rectangle { width: 25px; Rectangle { x: 12px; y: 8px; width: 1px; height: 16px; background: Paint.line-2; } }
+        end := PanelRound { glyph: "close"; label: "Close session"; hint: "Close this session"; danger: true; clicked => { root.close(); } }
+    }
+    problem := Caption { visible: root.session.error != ""; x: 54px; y: 57px; width: parent.width - 74px; height: self.preferred-height; text: root.session.error; color: Paint.bad; }
+    Timer { interval: 1200ms; running: root.copied; triggered => { root.copied = false; } }
+}
+
+component Bar inherits Rectangle {
+    in property <float> percent;
+    height: 6px; border-radius: 3px; background: Paint.raised; border-width: Theme.high-contrast ? 1px : 0px; border-color: Paint.line;
+    // Color only when little is left.
+    Rectangle { x: 0px; y: 0px; width: root.percent <= 0 ? 0px : max(6px, parent.width * root.percent / 100); height: 6px; border-radius: 3px; background: root.percent >= 95 ? Paint.bad : root.percent >= 80 ? Theme.warn : Theme.ink;
+        animate width { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; } }
+}
+// The limit that runs out first is the large number; the others follow as lines.
+component Meter inherits PanelGroup {
+    in property <NotchProvider> provider;
+    VerticalLayout { padding-left: 20px; padding-right: 20px; padding-top: 18px; padding-bottom: 20px; spacing: 10px;
+        HorizontalLayout { height: 22px; spacing: 10px;
+            Rectangle { width: 20px; ProviderMark { x: 0px; y: 1px; width: 20px; height: 20px; provider: root.provider.provider; } }
+            PanelName { text: root.provider.name; font-size: 15px; horizontal-stretch: 0; }
+            Caption { text: root.provider.status; horizontal-stretch: 1; horizontal-alignment: right; wrap: no-wrap; overflow: elide; }
+        }
+        if root.provider.windows.length > 0 : HorizontalLayout { height: 48px; spacing: 12px;
+            Rectangle { width: percent.preferred-width + 8px + used.preferred-width;
+                percent := PanelInk { x: 0px; y: 0px; height: 100%; text: round(root.provider.windows[0].percent) + "%"; font-family: Theme.num; font-size: 40px; font-weight: 500; }
+                used := PanelInk { x: percent.preferred-width + 8px; y: 21px; height: 20px; text: "used"; font-size: 15px; color: Paint.ink-2; }
+            }
+            VerticalLayout { horizontal-stretch: 1; alignment: end; padding-bottom: 5px; spacing: 1px;
+                PanelInk { text: root.provider.windows[0].label; font-weight: 500; height: 20px; horizontal-alignment: right; }
+                Caption { text: root.provider.windows[0].reset; height: 18px; horizontal-alignment: right; wrap: no-wrap; }
             }
         }
+        if root.provider.windows.length > 0 : Bar { percent: root.provider.windows[0].percent; }
+        if root.provider.forecast != "" : Caption { text: root.provider.forecast; color: root.provider.forecast-low ? Theme.warn : Paint.ink-2; }
+    }
+    for window[i] in root.provider.windows : Rectangle { height: i == 0 ? 0px : 46px; visible: i > 0;
+        Hair { }
+        PanelInk { x: 20px; y: 0px; width: 160px; height: 100%; text: window.label; overflow: elide; } // Longest limit name.
+        Bar { x: 190px; y: 20px; width: parent.width - 190px - 230px; percent: window.percent; }
+        PanelInk { x: parent.width - 222px; y: 0px; width: 76px; height: 100%; text: round(window.percent) + "% used"; font-family: Theme.num; horizontal-alignment: right; }
+        Caption { x: parent.width - 140px; y: 0px; width: 120px; height: 100%; text: window.reset; horizontal-alignment: right; wrap: no-wrap; overflow: elide; }
     }
 }
-component ModalBox inherits Rectangle {
+
+component Empty inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> text;
+    height: 260px;
+    VerticalLayout { x: (parent.width - self.width) / 2; y: 76px; width: min(360px, parent.width); height: self.preferred-height; spacing: 4px; // Readable line length.
+        HorizontalLayout { alignment: center; SourceIcon { width: 28px; height: 28px; name: root.icon; colorize: Paint.ink-3; } }
+        Rectangle { height: 10px; }
+        PanelName { text: root.title; horizontal-alignment: center; height: 24px; font-size: 17px; }
+        if root.text != "" : Caption { text: root.text; horizontal-alignment: center; font-size: 14px; }
+    }
+}
+component Problem inherits PanelInk { color: Paint.bad; wrap: word-wrap; }
+
+component Dialog inherits PanelSheet {
     in property <string> title;
     in property <string> body;
-    height: 20px + box.preferred-height; border-radius: 18px; background: Theme.card;
-    border-width: 1px; border-color: Theme.dark ? Theme.line-2 : Theme.line;
-    drop-shadow-blur: Theme.high-contrast ? 0px : 32px; drop-shadow-offset-y: 18px; drop-shadow-color: Theme.dark ? #000000cc : #281e0a47;
-    private property <bool> shown;
-    init => { self.shown = true; }
-    opacity: self.shown ? 1 : 0;
-    transform-scale: self.shown ? 1 : 0.95;
-    animate opacity, transform-scale { duration: Theme.reduced ? 0ms : 200ms; easing: cubic-bezier(0.2,0.9,0.25,1); }
-    box := VerticalLayout { x: 20px; y: 20px; width: root.width - 40px; height: self.preferred-height; padding-bottom: 20px; spacing: 0px;
-        PanelInk { text: root.title; height: 24px; font-family: Theme.num; font-size: 16px; font-weight: 500; }
-        Rectangle { height: 4px; }
-        Caption { text: root.body; color: Theme.t2; font-size: 13px; min-height: 18px; }
-        Rectangle { height: 20px; }
-        @children
+    in property <string> error;
+    width: 380px; height: box.preferred-height; // A readable line of body text.
+    box := VerticalLayout { x: 0px; y: 0px; width: root.width; height: self.preferred-height; padding: 24px; padding-bottom: 20px; spacing: 6px;
+        PanelName { text: root.title; font-size: 18px; wrap: word-wrap; }
+        Caption { text: root.body; font-size: 14px; }
+        if root.error != "" : Problem { text: root.error; }
+        Rectangle { height: 14px; }
+        HorizontalLayout { height: 32px; spacing: 6px; @children }
     }
 }
+
+// Names of icon buttons, above everything in the window.
+component TipLayer inherits Rectangle {
+    private property <string> text: PanelTip.text;
+    private property <bool> shown;
+    changed text => { root.shown = false; }
+    Timer { interval: 450ms; running: root.text != "" && !root.shown; triggered => { root.shown = true; } }
+    // A control that disappears never says that the pointer left it.
+    Timer { interval: 4s; running: root.shown && root.text != ""; triggered => { PanelTip.text = ""; } }
+    if root.shown && root.text != "" : Rectangle {
+        x: clamp(PanelTip.x + (PanelTip.width - self.width) / 2, 8px, root.width - self.width - 8px);
+        y: PanelTip.y + PanelTip.height + 34px > root.height ? PanelTip.y - 32px : PanelTip.y + PanelTip.height + 4px;
+        width: words.preferred-width + 20px; height: 28px; border-radius: 14px;
+        background: Theme.high-contrast ? Theme.contrast-bg : Theme.dark ? Paint.raised-over : Theme.ink; border-width: 1px; border-color: Paint.line-2;
+        words := PanelInk { x: 10px; y: 0px; height: 100%; text: root.text; font-size: 13px; color: Theme.high-contrast || Theme.dark ? Theme.ink : white; }
+    }
+}
+
 export component ParityPanel inherits Window {
     title: "Nubi"; icon: @image-url("../assets/32x32.png"); preferred-width: 1100px; preferred-height: 760px; min-width: 900px; min-height: 580px;
-    background: Theme.canvas; default-font-family: Theme.font; default-font-size: 13px;
+    background: Paint.page; default-font-family: Theme.font; default-font-size: 14px;
     in-out property <int> page: 4;
     in-out property <int> pane;
+    private property <[string]> page-names: ["Inbox", "Sessions", "Usage", "Alerts"];
     private property <[string]> settings-names: ["General", "Appearance", "Notifications", "Connections", "About"];
     private property <[int]> settings-panes: [0, 1, 4, 6, 7];
     private property <int> settings-index: pane == 0 ? 0 : pane == 1 ? 1 : pane == 4 ? 2 : pane == 7 ? 4 : 3;
@@ -64,6 +186,7 @@ export component ParityPanel inherits Window {
     in-out property <int> leaving-to;
     in-out property <string> confirmation-key;
     in-out property <string> confirmation-action;
+    in-out property <string> confirmation-name;
     in-out property <[NotchSession]> session-rows;
     in-out property <int> session-count;
     callback pane-changed(int);
@@ -73,7 +196,7 @@ export component ParityPanel inherits Window {
     callback hide-panel();
     callback navigate(int);
     navigate(next) => { if root.dirty && next != 4 { root.leaving-to = next; root.leave-open = true; modal-popup.show(); } else { root.page = next; } }
-    changed pane => { root.entry-dir = root.pane >= root.last-pane ? 1 : -1; root.last-pane = root.pane; PanelData.settings-y = 0px; root.pane-changed(root.pane); root.enter-page(); }
+    changed pane => { PanelData.settings-y = 0px; root.pane-changed(root.pane); root.enter-page(); }
     changed page => { PanelData.feed-y = 0px; root.enter-page(); }
     changed provider-filter => { root.filter-changed(root.provider-filter); }
     public function request-close() { if root.dirty { root.leaving-to = -1; root.leave-open = true; modal-popup.show(); } else { root.hide-panel(); } }
@@ -83,295 +206,231 @@ export component ParityPanel inherits Window {
     changed reporting => { if root.reporting { modal-popup.show(); } else { modal-popup.close(); } }
     forward-focus: shell;
     public function take-focus() { shell.focus(); }
+
+    private property <length> side: 220px; // Longest name with its icon and count.
+    private property <length> column: min(740px, root.width - root.side - 56px); // Readable line length.
+    private property <length> left: round((root.width - root.side - root.column) / 2 / 1px) * 1px;
+    private property <int> place: root.page < 4 ? root.page : 4 + root.settings-index;
+    private property <bool> barred: root.dirty || root.status != "";
+    pure function place-y(index: int) -> length { return index < 4 ? 66px + index * 38px : 266px + (index - 4) * 38px; }
+
     shell := FocusScope {
         focus-on-tab-navigation: false;
         key-pressed(event) => { if event.text == Key.Escape { root.request-close(); return accept; } return reject; }
-        Rectangle { x: 12px; y: 12px; width: 64px; height: root.height - 24px; border-radius: 18px; z: 10;
-            CssShadow { width: 100%; height: 100%; }
-            Rectangle { width: 100%; height: 100%; border-radius: 18px; background: Theme.rail; }
-            Image { x: 16px; y: 16px; width: 32px; height: 32px; source: @image-url("../assets/nubi-logo.png"); }
-            Rectangle { x: 12px; y: root.page == 4 ? parent.height - 56px : 72px + root.page * 44px; width: 40px; height: 40px; border-radius: 12px; background: Theme.acc;
-                animate y { duration: Theme.reduced ? 0ms : 380ms; easing: cubic-bezier(0.34,1.32,0.64,1); } }
-            for icon[index] in ["inbox","sessions","usage","alerts","settings"] : Rectangle {
-                x: 12px; y: index == 4 ? parent.height - 56px : 72px + index * 44px; width: 40px; height: 40px; border-radius: 12px;
-                border-width: keys.has-focus && keys.kbd ? 2px : 0px; border-color: Theme.t1;
-                background: touch.pressed ? (root.page == index ? Theme.acc-ink.transparentize(0.85) : Theme.line) : root.page != index && touch.has-hover ? Theme.card-2 : Theme.card-2.transparentize(1);
-                animate background { duration: Theme.reduced ? 0ms : 200ms; easing: ease-out; }
-                transform-scale: touch.pressed && !Theme.reduced ? 0.95 : 1;
-                animate transform-scale { duration: Theme.reduced ? 0ms : 300ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
-                rail-icon := SourceIcon { x: 11px; y: 11px; name: icon; hot: touch.has-hover; colorize: root.page == index ? Theme.acc-ink : touch.has-hover ? Theme.t1 : Theme.t2; animate colorize { duration: Theme.reduced ? 0ms : 200ms; easing: ease-out; } }
-                accessible-role: button; accessible-label: icon; accessible-action-default => { rail-icon.activate(); root.navigate(index); }
-                touch := TouchArea { mouse-cursor: pointer; clicked => { keys.focus(); rail-icon.activate(); root.navigate(index); } }
-                keys := FocusScope { width: 0px; height: 0px; in-out property <bool> kbd; focus-changed-event(reason) => { self.kbd = reason == FocusReason.tab-navigation; } key-pressed(event) => { if event.text == " " || event.text == "\n" { rail-icon.activate(); root.navigate(index); return accept; } return reject; } }
-                if index == 0 && NotchData.pending-count > 0 : Rectangle { x: 24px; y: 0px; width: 20px; height: 16px; border-radius: 8px; background: Theme.bad; PanelInk { text: NotchData.pending-count; font-size: 10px; horizontal-alignment: center; color: white; } }
-                Hint { x: 46px; y: 6px; text: index == 0 ? "Inbox" : index == 1 ? "Sessions" : index == 2 ? "Usage" : index == 3 ? "Alerts" : "Settings"; active: touch.has-hover || (keys.has-focus && keys.kbd); }
+        Rectangle { x: 0px; y: 0px; width: root.side; height: root.height; background: Paint.rail;
+            Rectangle { x: parent.width - 1px; y: 0px; width: 1px; height: 100%; background: Paint.line; }
+            Image { x: 18px; y: 18px; width: 28px; height: 28px; source: @image-url("../assets/nubi-logo.png"); }
+            PanelName { x: 56px; y: 18px; height: 28px; text: "Nubi"; font-size: 16px; }
+            Rectangle { x: 10px; y: root.place-y(root.place); width: parent.width - 21px; height: 36px; border-radius: 12px;
+                background: Theme.high-contrast ? Theme.acc : Theme.dark ? #ffffff1f : #1d1b1714;
+                animate y { duration: Theme.reduced ? 0ms : 380ms; easing: Kit.settle; } }
+            for name[index] in root.page-names : SideItem { x: 10px; y: root.place-y(index); width: parent.width - 21px; text: name;
+                icon: index == 0 ? "inbox" : index == 1 ? "sessions" : index == 2 ? "usage" : "alerts"; selected: root.place == index;
+                count: index == 0 ? NotchData.pending-count : index == 1 ? root.session-count : 0; alerting: index == 0;
+                chosen => { root.navigate(index); } }
+            PanelName { x: 21px; y: 238px; height: 24px; text: "Settings"; font-size: 13px; color: Paint.ink-2; }
+            for name[index] in root.settings-names : SideItem { x: 10px; y: root.place-y(index + 4); width: parent.width - 21px; text: name;
+                icon: index == 0 ? "general" : index == 1 ? "appearance" : index == 2 ? "notify" : index == 3 ? "hooks" : "about"; selected: root.place == index + 4;
+                tinted: true; tint: Kit.tint(index == 0 ? 6 : index == 1 ? 3 : index == 2 ? 4 : index == 3 ? 0 : 5);
+                chosen => { root.pane = root.settings-panes[index]; root.navigate(4); } }
+            PanelSwitchRow { x: 10px; y: parent.height - 48px; width: parent.width - 21px; text: "Do not disturb"; checked: root.dnd; reveals: false; clicked => { PanelData.action("dnd", ""); }
+                SourceIcon { x: 11px; y: 9px; width: 18px; height: 18px; name: "dnd"; colorize: root.dnd ? Theme.ink : Paint.ink-2; } }
+        }
+
+        Rectangle { x: root.side; y: 0px; width: root.width - root.side; height: root.height;
+            // The title reveals upward out of a mask, ahead of the content.
+            Rectangle { x: root.left; y: 26px; width: root.column; height: 36px; clip: true;
+                HorizontalLayout { x: 0px; y: 32px * (1 - PageMotion.reveal(0px, 40, 360)); width: parent.width; height: 36px; spacing: 10px; alignment: start;
+                    Heading { text: root.page < 4 ? root.page-names[root.page] : root.pane == 5 ? "DeskTime" : root.settings-names[root.settings-index]; }
+                    Caption { wrap: no-wrap; height: 40px; font-size: 14px; text: root.page == 0 ? (NotchData.pending-count > 0 ? NotchData.pending-count + " waiting" : "")
+                        : root.page == 2 ? PanelData.usage-age : root.page == 3 && PanelData.alerts.length >= 50 ? "Latest 50" : ""; }
+                }
             }
-            Rectangle { x: 12px; y: parent.height - 104px; width: 40px; height: 40px; border-radius: 12px;
-                background: dnd-touch.pressed ? Theme.line : root.dnd ? Theme.t1 : dnd-touch.has-hover ? Theme.card-2 : Theme.card-2.transparentize(1);
-                border-width: dnd-keys.has-focus && dnd-keys.kbd ? 2px : 0px; border-color: Theme.acc;
-                animate background { duration: Theme.reduced ? 0ms : 200ms; }
-                transform-scale: dnd-touch.pressed && !Theme.reduced ? 0.95 : 1;
-                animate transform-scale { duration: Theme.reduced ? 0ms : 300ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
-                SourceIcon { x: 11px; y: 11px; width: 18px; height: 18px; name: "dnd";
-                    colorize: root.dnd ? Theme.canvas : dnd-touch.has-hover ? Theme.t1 : Theme.t2; animate colorize { duration: Theme.reduced ? 0ms : 200ms; } }
-                accessible-role: checkbox; accessible-label: "Do not disturb"; accessible-checkable: true; accessible-checked: root.dnd;
-                accessible-action-default => { PanelData.action("dnd",""); }
-                dnd-touch := TouchArea { mouse-cursor: pointer; clicked => { dnd-keys.focus(); PanelData.action("dnd",""); } }
-                dnd-keys := FocusScope { width: 0px; height: 0px; in-out property <bool> kbd; focus-changed-event(reason) => { self.kbd = reason == FocusReason.tab-navigation; } key-pressed(event) => { if event.text == " " || event.text == "\n" { PanelData.action("dnd",""); return accept; } return reject; } }
-                Hint { x: 46px; y: 6px; text: root.dnd ? "Do not disturb is on" : "Do not disturb"; active: dnd-touch.has-hover || (dnd-keys.has-focus && dnd-keys.kbd); }
+            if root.page == 1 : PanelSwitcher { x: root.left + root.column - self.width; y: 28px; labels: ["All", "Claude", "Codex"]; selected <=> root.provider-filter; }
+            if root.page == 2 : PanelButton { x: root.left + root.column - self.width; y: 28px; reveals: false; text: NotchData.refreshing ? "Refreshing…" : "Refresh"; enabled: !NotchData.refreshing; clicked => { PanelData.action("refresh", ""); } }
+            if root.page == 3 : PanelButton { x: root.left + root.column - self.width; y: 28px; reveals: false; text: "Show a test alert"; clicked => { PanelData.action("test", ""); } }
+
+            if root.page != 4 : feed := Flickable { x: 0px; y: 80px + root.rise; width: parent.width; height: parent.height - 80px; opacity: root.arrived; content-y <=> PanelData.feed-y; content-width: self.width; content-height: feed-items.preferred-height;
+                private property <length> request-y: NotchData.focus-y;
+                private property <length> control-y: PanelData.focus-y;
+                function reveal(at: length) {
+                    if at < self.absolute-position.y { self.content-y = min(0px, self.content-y + self.absolute-position.y - at); }
+                    else if at + 48px > self.absolute-position.y + self.height { self.content-y = max(min(0px, self.height - self.content-height), self.content-y - at - 48px + self.absolute-position.y + self.height); }
+                }
+                changed request-y => { if root.page <= 1 { self.reveal(self.request-y); } }
+                changed control-y => { if self.control-y >= 0px && !PanelData.report-open { self.reveal(self.control-y); PanelData.focus-y = -1px; } }
+                feed-items := VerticalLayout { x: root.left; width: root.column; padding-bottom: 28px; spacing: 12px;
+                    if PanelData.pipe-error != "" : Problem { text: PanelData.pipe-error; }
+                    if NotchData.request-error != "" : Problem { text: NotchData.request-error; }
+                    if PanelData.action-status != "" : Problem { text: PanelData.action-status; }
+                    if root.page <= 1 && NotchData.requests.length > 0 : VerticalLayout { spacing: 12px;
+                        for request in NotchData.requests : PanelGroup { Rectangle { height: card.height + 36px;
+                            card := RequestCard { x: 10px; y: 18px; width: parent.width - 20px; framed: false; request: request; } } } }
+                    if root.page == 0 && NotchData.requests.length == 0 : Empty { icon: "inbox"; title: "Nothing waits for you"; text: "Requests from Claude and Codex show up here."; }
+                    if root.page == 1 && root.session-rows.length == 0 : Empty { icon: "sessions"; title: root.session-count > 0 ? (root.provider-filter == 1 ? "No Claude sessions" : "No Codex sessions") : "No sessions yet"; text: root.session-count > 0 ? "" : "Start Claude Code or Codex in a terminal. If nothing shows up, check Connections."; }
+                    if root.page == 1 && root.session-rows.length > 0 : PanelGroup {
+                        for session[i] in root.session-rows : SessionRow { session: session; first: i == 0;
+                            close => { root.confirmation-name = session.name; root.confirmation-key = session.key; root.confirmation-action = "close"; modal-popup.show(); } }
+                    }
+                    if root.page == 2 && NotchData.refresh-error != "" : Problem { text: NotchData.refresh-error; }
+                    if root.page == 2 : VerticalLayout { spacing: 12px; for provider in NotchData.providers : Meter { provider: provider; } }
+                    if root.page == 2 && NotchData.providers.length == 0 : Empty { icon: "usage"; title: "Loading usage…"; }
+                    if root.page == 3 && PanelData.alerts.length == 0 : Empty { icon: "alerts"; title: "Nothing yet"; text: "Finished work and requests are kept here."; }
+                    if root.page == 3 && PanelData.alerts.length > 0 : PanelGroup {
+                        for alert[i] in PanelData.alerts : Rectangle { height: copy.preferred-height;
+                            if i > 0 : Hair { }
+                            ProviderMark { x: 20px; y: 16px; width: 20px; height: 20px; provider: alert.provider; }
+                            copy := VerticalLayout { x: 54px; y: 0px; width: parent.width - 54px - when.preferred-width - 36px; height: self.preferred-height; padding-top: 14px; padding-bottom: 14px; spacing: 2px;
+                                PanelInk { text: alert.title + (alert.count > 1 ? " ×" + alert.count : ""); font-weight: 500; wrap: word-wrap; }
+                                if alert.text != "" : Caption { text: alert.text; }
+                                if alert.queued : Caption { text: "Came in while Do not disturb was on"; }
+                            }
+                            when := PanelInk { x: parent.width - self.width - 20px; y: 15px; width: self.preferred-width; height: 18px; text: alert.time; font-family: Theme.num; font-size: 13px; color: Paint.ink-2; }
+                        }
+                    }
+                }
+            }
+
+            if root.page == 4 : settings := Flickable { x: 0px; y: 80px + root.rise; width: parent.width; height: parent.height - 80px; opacity: root.arrived; content-y <=> PanelData.settings-y; content-width: self.width; content-height: settings-items.preferred-height;
+                settings-items := VerticalLayout { x: root.left; width: root.column; padding-bottom: root.barred ? 96px : 28px;
+                    if root.pane == 5 : PanelGroup {
+                        ListRow { first: true; text: "Status · Not connected"; detail: "DeskTime connection is unavailable in this build. Configuration below is saved now."; }
+                        ListRow { text: "Last read: Never"; detail: "Browser session: Not received · Last error: Integration unavailable";
+                            PanelButton { text: "Log in with email"; enabled: false; } PanelButton { text: "Use browser"; enabled: false; } PanelButton { text: "Read now"; enabled: false; } }
+                        ListRow { text: "Browser extension"; detail: "Open chrome://extensions (edge://extensions in Edge), enable Developer mode, choose Load unpacked, then select the unzipped extension folder.";
+                            PanelButton { text: "Download"; clicked => { PanelData.action("extension-download", ""); } } PanelButton { text: "Open folder"; clicked => { PanelData.action("extension-folder", ""); } } }
+                    }
+                    if root.pane == 5 : Rectangle { height: 14px; }
+                    for field[i] in PanelData.fields : FieldRow { field: field; top: i == 0; }
+                    if root.pane == 6 : PanelGroup {
+                        ListRow { first: true; provider: "claude"; text: "Claude"; detail: PanelData.claude-hooks ? "Nubi sees your Claude sessions and requests" : "Off. Nubi cannot see Claude.";
+                            PanelRound { glyph: "copy"; label: "Copy the path of Claude's settings file"; clicked => { PanelData.action("copy", "~/.claude/settings.json"); } }
+                            PanelToggle { label: "Claude connection"; checked: PanelData.claude-hooks; toggled => { PanelData.action("hooks", "claude"); } } }
+                        ListRow { provider: "codex"; text: "Codex"; detail: PanelData.codex-hooks ? "One more step: type /hooks in Codex once and allow Nubi" : "Off. Nubi cannot see Codex.";
+                            PanelRound { glyph: "copy"; label: PanelData.codex-hooks ? "Copy /hooks" : "Copy the path of Codex's settings file"; clicked => { PanelData.action("copy", PanelData.codex-hooks ? "/hooks" : "$CODEX_HOME/hooks.json"); } }
+                            PanelToggle { label: "Codex connection"; checked: PanelData.codex-hooks; toggled => { PanelData.action("hooks", "codex"); } } }
+                        if root.show-desktime : ListRow { text: "DeskTime"; detail: "Your DeskTime hours in the notch";
+                            if PanelData.desktime-tab : PanelButton { text: "Settings"; quiet: true; clicked => { root.pane = 5; } }
+                            PanelToggle { label: "DeskTime tab"; checked: PanelData.desktime-tab; toggled => { PanelData.action("desktime-tab", ""); } } }
+                    }
+                    if root.pane == 6 : HorizontalLayout { padding-left: 20px; padding-right: 20px; padding-top: 12px;
+                        Caption { text: PanelData.development ? "This is a test version, so it leaves your Claude and Codex settings alone." : "Turning one on adds a few lines to its settings file. Turning it off takes them out again."; } }
+                    if root.pane == 7 : PanelGroup {
+                        ListRow { first: true; text: "Nubi"; detail: "Version " + root.app-version;
+                            PanelButton { text: "What's new"; quiet: true; clicked => { PanelData.action("release-notes", ""); } }
+                            PanelButton { text: PanelData.busy ? "Checking…" : "Check for updates"; enabled: !PanelData.busy; clicked => { PanelData.action("check-update", ""); } } }
+                        ListRow { text: "Something not working?"; detail: "Write one sentence. Claude or Codex can fill in the rest.";
+                            PanelButton { text: "Report a problem"; clicked => { PanelData.action("report", ""); } } }
+                    }
+                    if root.pane == 7 : HorizontalLayout { padding-left: 20px; padding-right: 6px; padding-top: 24px; padding-bottom: 8px; spacing: 12px;
+                        VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px;
+                            PanelName { text: "Versions"; height: 20px; font-size: 13px; color: Paint.ink-2; }
+                            Caption { text: "To go back to an older one, download it and run it"; }
+                        }
+                        VerticalLayout { alignment: center; PanelButton { text: "Check again"; quiet: true; clicked => { PanelData.action("releases", ""); } } }
+                    }
+                    if root.pane == 7 && PanelData.release-status != "" : HorizontalLayout { padding-left: 20px; Caption { text: PanelData.release-status; height: 28px; } }
+                    if root.pane == 7 && PanelData.releases.length > 0 : PanelGroup {
+                        for release[i] in PanelData.releases : ListRow { first: i == 0; text: release.title; detail: release.date;
+                            PanelButton { text: "What's new"; quiet: true; clicked => { PanelData.action("release-link", release.notes); } }
+                            if !release.current : PanelButton { text: "Download"; enabled: release.download != ""; clicked => { PanelData.action("release-link", release.download); } } }
+                    }
+                }
+            }
+            // Content slides under the title once it scrolls.
+            Rectangle { x: 0px; y: 79px; width: parent.width; height: 1px; background: Paint.line; visible: (root.page == 4 ? PanelData.settings-y : PanelData.feed-y) < 0px; }
+
+            // The draft and what saving it said. Without a draft only the words remain.
+            if root.page == 4 : bar := Rectangle { visible: self.opacity > 0.01; opacity: root.barred ? 1 : 0; x: root.left + (root.column - self.width) / 2; y: parent.height - self.height - (root.barred ? 20px : 4px);
+                private property <string> said; // Keeps the words while the bar fades out.
+                private property <string> now: root.status;
+                changed now => { if self.now != "" { self.said = self.now; } }
+                init => { self.said = self.now; }
+                width: root.dirty ? root.column : min(root.column, words.preferred-width + 40px); height: root.dirty ? 56px : 38px; border-radius: self.height / 2;
+                background: Paint.float; border-width: 1px; border-color: Theme.dark || Theme.high-contrast ? Paint.line-2 : Paint.line;
+                drop-shadow-blur: Theme.high-contrast ? 0px : 28px; drop-shadow-offset-y: 12px; drop-shadow-color: Theme.dark ? #000000aa : #1d1b1729;
+                animate opacity { duration: Theme.reduced ? 0ms : 180ms; } animate y { duration: Theme.reduced ? 0ms : 380ms; easing: Kit.settle; }
+                words := PanelInk { x: 20px; y: 0px; width: parent.width - 40px - (root.dirty ? 170px : 0px); height: 100%; text: root.dirty ? (root.status == "" ? "Not saved yet" : root.status) : bar.said; font-weight: 500; wrap: word-wrap; overflow: elide;
+                    color: root.dirty && root.status != "" ? Paint.bad : Theme.ink; }
+                if root.dirty : HorizontalLayout { x: parent.width - self.width - 12px; y: 12px; width: self.preferred-width; height: 32px; spacing: 8px;
+                    PanelButton { text: "Discard"; quiet: true; reveals: false; clicked => { root.discard(); } }
+                    PanelButton { text: "Save"; primary: true; reveals: false; clicked => { root.persist(); } }
+                }
             }
         }
-        if root.page != 4 : Rectangle { x: 100px; y: 24px; width: min(root.width - 128px,1040px); height: root.height - 48px;
-            if root.page != 3 : Heading { x: 0px; y: 0px; text: root.page == 0 ? "Inbox" : root.page == 1 ? "Sessions" : "Usage"; }
-            if root.page != 3 : Caption { x: 110px; y: 0px; height: 32px; width: parent.width - 320px; text: root.page == 0 ? (NotchData.pending-count > 0 ? NotchData.pending-count + " waiting" : "") : root.page == 1 ? root.session-count + " sessions" : PanelData.usage-age; }
-            if root.page == 1 : Segmented { x: parent.width - 180px; y: 0px; width: 180px; labels: ["All","Claude","Codex"]; selected <=> root.provider-filter; }
-            if root.page == 2 : Action { x: parent.width - self.width; y: 0px; chip: true; text: NotchData.refreshing ? "Refreshing…" : "Refresh"; enabled: !NotchData.refreshing; clicked => { PanelData.action("refresh",""); } }
-            if root.page == 3 : HorizontalLayout {
-                x: 0px; y: 0px; width: parent.width; height: 32px; spacing: 12px;
-                Heading { text: "Alerts"; horizontal-stretch: 0; }
-                Caption { text: PanelData.alerts.length >= 50 ? "Latest 50" : PanelData.alerts.length + " alerts"; height: 32px; horizontal-stretch: 1; overflow: elide; }
-                Action { chip: true; text: "Show a test alert"; clicked => { PanelData.action("test",""); } }
-            }
-            feed := Flickable { content-y <=> PanelData.feed-y; y: 48px; opacity: 1 - root.entry-offset; width: parent.width; height: parent.height - 48px; content-height: feed-items.preferred-height; content-width: self.width;
-                feed-items := VerticalLayout { width: root.page == 3 ? feed.width : feed.width - 10px; spacing: 10px;
-                    if PanelData.pipe-error != "" : PanelInk { text: PanelData.pipe-error; color: Theme.bad; wrap: word-wrap; min-height: 24px; }
-                    if NotchData.request-error != "" : PanelInk { text: NotchData.request-error; color: Theme.bad; wrap: word-wrap; min-height: 24px; }
-                    if root.page == 0 || root.page == 1 : VerticalLayout { spacing: 10px; for request in NotchData.requests : RequestCard { request: request; } }
-                    if root.page == 0 && NotchData.requests.length == 0 : Caption { text: "Nothing waiting. Approvals and Claude's questions appear here."; height: 80px; }
-                    if root.page == 1 && root.session-rows.length == 0 : Caption { text: root.session-count > 0 ? "No sessions for this filter" : "No sessions yet. Turn on Connections in Settings, then start Claude Code or Codex."; min-height: 80px; }
-                    if root.page == 1 : VerticalLayout { spacing: 10px;
-                        for session in root.session-rows : PanelCard { height: session.error == "" ? 112px : 140px;
-                            PanelTile { x: 14px; y: 16px; provider: session.provider; }
-                            PanelInk { x: 54px; y: 12px; width: parent.width - 300px; height: 18px; text: session.name; font-weight: 500; overflow: elide; }
-                            Caption { x: 54px; y: 32px; width: parent.width - 70px; height: 18px; text: session.context; overflow: elide; }
-                            Caption { x: parent.width - 230px; width: 210px; y: 12px; height: 18px; text: session.state + " · " + session.ago + " ago"; horizontal-alignment: right; }
-                            HorizontalLayout { x: 54px; y: 64px; spacing: 8px; width: parent.width - 68px;
-                                Action { text: "Open terminal"; clicked => { PanelData.action("jump",session.key); } }
-                                Action { text: "Copy path"; quiet: true; clicked => { PanelData.action("copy-session-path",session.key); } }
-                                Action { text: "New terminal"; quiet: true; clicked => { PanelData.action("new",session.key); } }
-                                Action { text: session.queued ? "Cancel compact" : "Compact"; quiet: true; clicked => { if session.queued { PanelData.action("cancel-compact",session.key); } else { root.confirmation-key = session.key; root.confirmation-action = "compact"; modal-popup.show(); } } }
-                                Action { text: "Close session"; quiet: true; clicked => { root.confirmation-key = session.key; root.confirmation-action = "close"; modal-popup.show(); } }
-                            }
-                            if session.error != "" : Caption { x: 16px; y: 104px; width: parent.width - 32px; height: 30px; text: session.error; color: Theme.bad; }
-                        }
-                    }
-                    if root.page == 2 && NotchData.refresh-error != "" : Caption { text: NotchData.refresh-error; color: Theme.bad; min-height: 28px; }
-                    if root.page == 2 : VerticalLayout { spacing: 14px; for provider in NotchData.providers : Meter { provider: provider; } }
-                    if root.page == 2 && NotchData.providers.length == 0 : Caption { text: "Loading usage…"; height: 80px; }
-                    if root.page == 3 && PanelData.alerts.length == 0 : Caption { text: "No alerts yet"; height: 80px; }
-                    if root.page == 3 : VerticalLayout { spacing: 8px;
-                        for alert in PanelData.alerts : PanelCard { height: alert.queued ? 76px : 56px;
-                            Caption { x: 14px; width: 64px; height: parent.height; text: alert.time; }
-                            PanelTile { x: 84px; y: 14px; provider: alert.provider; }
-                            PanelInk { x: 124px; y: 10px; width: parent.width - 140px; height: 36px; text: alert.text + (alert.count > 1 ? " ×" + alert.count : ""); wrap: word-wrap; }
-                            if alert.queued : Caption { x: 124px; y: 48px; width: parent.width - 140px; height: 18px; text: "Received while Do not disturb was on"; }
-                        }
-                    }
-                    if PanelData.action-status != "" : Caption { text: PanelData.action-status; min-height: 28px; }
-                }
-            }
-            private property <length> focus-y: NotchData.focus-y;
-            changed focus-y => { if root.page <= 1 { if self.focus-y < feed.absolute-position.y { feed.content-y = min(0px,feed.content-y + feed.absolute-position.y - self.focus-y); } else if self.focus-y + 48px > feed.absolute-position.y + feed.height { feed.content-y = max(feed.height - feed.content-height,feed.content-y - self.focus-y - 48px + feed.absolute-position.y + feed.height); } } }
-        }
-        if root.page == 4 : Rectangle { x: 76px; width: root.width - 76px; height: root.height;
-            // Settings sidebar is a raised strip; the selected item is cut out of it in the page
-            // color and joins the page like a tab, with inverse corners (owner, 2026-11-28).
-            Rectangle { x: 12px; y: 12px; width: 204px; height: parent.height - 24px; border-radius: 18px; background: root.side-bg; }
-            Caption { x: 40px; y: 28px; width: 160px; height: 18px; text: "Settings"; }
-            Rectangle { x: 24px; width: 192px; height: 36px;
-                y: root.tab-y;
-                border-top-left-radius: 10px; border-bottom-left-radius: 10px;
-                background: Theme.high-contrast ? Theme.acc : Theme.canvas;
-                Rectangle { x: parent.width - 10px; y: -10px; width: 10px; height: 10px; background: parent.background;
-                    Rectangle { width: 100%; height: 100%; background: root.side-bg; border-bottom-right-radius: 10px; } }
-                Rectangle { x: parent.width - 10px; y: parent.height; width: 10px; height: 10px; background: parent.background;
-                    Rectangle { width: 100%; height: 100%; background: root.side-bg; border-top-right-radius: 10px; } }
-            }
-            for name[index] in root.settings-names : Rectangle {
-                x: 24px; y: 56px + index * 38px; width: 192px; height: 36px;
-                // Hover previews the tab: same shape, page color at partial strength.
-                border-top-left-radius: 10px; border-bottom-left-radius: 10px;
-                background: root.settings-index == index ? Theme.canvas.transparentize(1) : side-touch.pressed ? Theme.canvas.transparentize(0.3) : side-touch.has-hover ? Theme.canvas.transparentize(0.55) : Theme.canvas.transparentize(1);
-                animate background { duration: Theme.reduced ? 0ms : 150ms; }
-                border-width: side-keys.has-focus && side-keys.kbd ? 2px : 0px; border-color: Theme.acc;
-                section-icon := SourceIcon { x: 12px; y: 10px; width: 16px; height: 16px; name: index == 0 ? "general" : index == 1 ? "appearance" : index == 2 ? "notify" : index == 3 ? "hooks" : "about"; hot: side-touch.has-hover; colorize: Theme.high-contrast && root.settings-index == index ? Theme.acc-ink : side-touch.has-hover ? Theme.t1 : Theme.t2; animate colorize { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; } }
-                PanelInk { x: 38px; height: 36px; text: name; color: Theme.high-contrast && root.settings-index == index ? Theme.acc-ink : Theme.t1; font-weight: root.settings-index == index ? 500 : 400; }
-                side-touch := TouchArea { mouse-cursor: pointer; clicked => { side-keys.focus(); section-icon.activate(); root.pane = root.settings-panes[index]; } }
-                side-keys := FocusScope { width: 0px; height: 0px; in-out property <bool> kbd; focus-changed-event(reason) => { self.kbd = reason == FocusReason.tab-navigation; } key-pressed(event) => { if event.text == " " || event.text == "\n" { section-icon.activate(); root.pane = root.settings-panes[index]; return accept; } return reject; } }
-                accessible-role: button; accessible-label: name; accessible-action-default => { section-icon.activate(); root.pane = root.settings-panes[index]; }
-            }
-            // Page flows out of the selected tab: the visible area starts as the tab row and
-            // opens rightward first, then up and down (height trails 40 ms).
-            reveal := Rectangle { clip: true; x: 216px;
-                private property <float> wx: PageMotion.reveal(0px, 0, 300);
-                private property <float> hy: PageMotion.reveal(0px, 40, 380);
-                y: root.tab-y * (1 - hy);
-                width: (parent.width - 216px) * wx;
-                height: 36px + (parent.height - 36px) * hy;
-                Rectangle { x: 32px; y: 24px - reveal.y; width: min(752px, root.width - 76px - 216px - 60px); height: root.height - 48px;
-                    // Heading reveals upward out of a mask, ahead of the content cascade.
-                    Rectangle { x: 0px; y: 0px; width: parent.width; height: 34px; clip: true;
-                        Heading { x: 0px; y: 30px * (1 - PageMotion.reveal(0px, 140, 360)); text: root.pane == 5 ? "DeskTime" : root.settings-names[root.settings-index]; }
-                    }
-                    content := Flickable { content-y <=> PanelData.settings-y; y: 48px; opacity: 1 - root.entry-offset;
-                        width: parent.width; height: parent.height - (root.dirty ? 132px : 72px); content-width: self.width; content-height: settings-items.preferred-height;
-                        settings-items := VerticalLayout { width: root.pane == 7 ? content.width : content.width - 10px; spacing: 8px;
-                            if root.pane == 5 : PanelCard { height: 310px;
-                                VerticalLayout { x: 20px; y: 16px; width: parent.width - 40px; spacing: 8px;
-                                    PanelInk { text: "Status · Not connected"; height: 18px; font-weight: 500; }
-                                    Caption { text: "DeskTime connection is unavailable in this build. Configuration below is saved now."; min-height: 36px; }
-                                    HorizontalLayout { spacing: 8px; Action { text: "Log in with email"; enabled: false; } Action { text: "Use browser"; enabled: false; } Action { text: "Read now"; enabled: false; } }
-                                    Caption { text: "Last read: Never · Browser session: Not received · Last error: Integration unavailable"; min-height: 36px; }
-                                    PanelInk { text: "Browser extension"; height: 18px; font-weight: 500; }
-                                    Caption { text: "Open chrome://extensions (edge://extensions in Edge), enable Developer mode, choose Load unpacked, then select the unzipped extension folder."; min-height: 36px; }
-                                    HorizontalLayout { spacing: 8px; Action { text: "Download"; clicked => { PanelData.action("extension-download",""); } } Action { text: "Open folder"; clicked => { PanelData.action("extension-folder",""); } } }
-                                }
-                            }
-                            VerticalLayout { spacing: 0px; for field in PanelData.fields : FieldRow { field: field; } }
-                            if root.pane == 6 : VerticalLayout { spacing: 12px;
-                                for provider[index] in ["Claude","Codex"] : PanelCard { height: 96px;
-                                    PanelTile { x: 20px; y: 20px; provider: index == 0 ? "claude" : "codex"; }
-                                    PanelInk { x: 60px; y: 16px; width: parent.width - 220px; height: 18px; text: provider; font-weight: 500; }
-                                    Caption { x: 60px; y: 38px; width: parent.width - 220px; height: 42px; text: index == 0 ? "~/.claude/settings.json" : PanelData.codex-hooks ? "In Codex, run /hooks once and allow Nubi" : "$CODEX_HOME/hooks.json"; }
-                                    Action { x: parent.width - self.width - 108px; y: 24px; text: "Copy"; quiet: true; clicked => { PanelData.action("copy",index == 0 ? "~/.claude/settings.json" : PanelData.codex-hooks ? "/hooks" : "$CODEX_HOME/hooks.json"); } }
-                                    Action { x: parent.width - self.width - 20px; y: 24px; text: (index == 0 ? PanelData.claude-hooks : PanelData.codex-hooks) ? "Turn off" : "Turn on"; clicked => { PanelData.action("hooks",index == 0 ? "claude" : "codex"); } }
-                                }
-                                if root.show-desktime : PanelCard { height: 104px;
-                                    PanelInk { x: 20px; y: 16px; height: 18px; text: "DeskTime"; font-weight: 500; }
-                                    Caption { x: 20px; y: 38px; height: 18px; text: "Your DeskTime hours in the notch"; }
-                                    HorizontalLayout { x: 20px; y: 64px; spacing: 8px;
-                                        Action { text: PanelData.desktime-tab ? "Turn off" : "Turn on"; clicked => { PanelData.action("desktime-tab",""); } }
-                                        if PanelData.desktime-tab : Action { text: "Settings"; quiet: true; clicked => { root.pane = 5; } }
-                                    }
-                                }
-                                if PanelData.development : Caption { text: "Development mode: hook registration is disabled."; min-height: 32px; }
-                            }
-                            if root.pane == 7 : VerticalLayout { spacing: 12px;
-                                PanelCard { height: about-rows.preferred-height;
-                                    about-rows := VerticalLayout { x: 20px; y: 0px; width: parent.width - 40px; padding-top: 4px; padding-bottom: 4px; spacing: 0px;
-                                        HorizontalLayout { height: 64px; spacing: 20px; alignment: stretch;
-                                            VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
-                                                PanelInk { text: "Nubi"; height: 18px; font-weight: 500; }
-                                                Caption { text: "Version " + root.app-version; height: 16px; }
-                                            }
-                                            HorizontalLayout { alignment: end; spacing: 12px; padding-top: 16px; padding-bottom: 16px;
-                                                Action { text: "What's new"; quiet: true; clicked => { PanelData.action("release-notes",""); } }
-                                                Action { text: PanelData.busy ? "Checking…" : "Check for updates"; enabled: !PanelData.busy; clicked => { PanelData.action("check-update",""); } }
-                                            }
-                                        }
-                                        Rectangle { height: 1px; background: Theme.line; }
-                                        HorizontalLayout { height: 64px; spacing: 20px;
-                                            VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
-                                                PanelInk { text: "Found a problem?"; height: 18px; font-weight: 500; }
-                                                Caption { text: "Describe it in a sentence; Claude or Codex can fill in the GitHub form for you"; height: 16px; overflow: elide; wrap: no-wrap; }
-                                            }
-                                            HorizontalLayout { padding-top: 16px; padding-bottom: 16px; Action { text: "Report an issue"; clicked => { PanelData.action("report",""); } } }
-                                        }
-                                    }
-                                }
-                                PanelCard { height: history.preferred-height;
-                                    history := VerticalLayout { x: 20px; y: 0px; width: parent.width - 40px; padding-top: 20px; padding-bottom: 8px; spacing: 0px;
-                                        HorizontalLayout { spacing: 12px;
-                                            VerticalLayout { horizontal-stretch: 1; spacing: 2px;
-                                                PanelInk { text: "Version history"; height: 20px; font-size: 14px; font-weight: 500; }
-                                                Caption { text: "Download any version and run its installer to switch to it"; height: 16px; }
-                                            }
-                                            VerticalLayout { alignment: start; Action { text: "Refresh"; quiet: true; clicked => { PanelData.action("releases",""); } } }
-                                        }
-                                        if PanelData.release-status != "" : Caption { text: PanelData.release-status; min-height: 20px; }
-                                        for release[i] in PanelData.releases : VerticalLayout {
-                                            if i > 0 : Rectangle { height: 1px; background: Theme.line; }
-                                            HorizontalLayout { padding-top: 10px; padding-bottom: 10px; spacing: 12px;
-                                                VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px;
-                                                    PanelInk { text: release.title; height: 18px; font-weight: 500; overflow: elide; }
-                                                    Caption { text: release.date; height: 16px; }
-                                                }
-                                                VerticalLayout { alignment: center; Action { text: "Notes"; quiet: true; clicked => { PanelData.action("release-link",release.notes); } } }
-                                                if !release.current : VerticalLayout { alignment: center; Action { text: "Download"; enabled: release.download != ""; clicked => { PanelData.action("release-link",release.download); } } }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Rectangle { visible: self.opacity > 0.01; x: settings-items.x; y: parent.height - 76px + (root.dirty ? 0px : 16px); transform-scale: root.dirty ? 1 : 0.98;
-                        animate transform-scale { duration: Theme.reduced ? 0ms : 500ms; easing: cubic-bezier(0.34,1.3,0.5,1); } width: settings-items.width; height: 48px; border-radius: 14px; background: Theme.card;
-                        border-width: 1px; border-color: Theme.dark ? Theme.line-2 : Theme.line;
-                        drop-shadow-blur: Theme.high-contrast ? 0px : 28px; drop-shadow-offset-y: 16px; drop-shadow-color: Theme.dark ? #000000aa : #281e0a33;
-                        opacity: root.dirty ? 1 : 0;
-                        animate opacity { duration: Theme.reduced ? 0ms : 250ms; } animate y { duration: Theme.reduced ? 0ms : 500ms; easing: cubic-bezier(0.34,1.3,0.5,1); }
-                        HorizontalLayout { x: 20px; y: 8px; width: parent.width - 28px; height: 32px; spacing: 8px;
-                            PanelInk { text: "Unsaved changes"; font-weight: 500; horizontal-stretch: 1; }
-                            Action { text: "Discard"; quiet: true; clicked => { root.discard(); } }
-                            Action { text: "Save"; primary: true; clicked => { root.persist(); } }
-                        }
-                    }
-                    Caption { y: parent.height - 24px; width: parent.width; height: 24px; text: root.status; }
-                }
-            }
-                }
+        TipLayer { x: 0px; y: 0px; width: root.width; height: root.height; }
     }
     private property <bool> show-desktime: false;
-    private property <bool> starting-entry;
-    private property <float> entry-offset: starting-entry && !Theme.reduced ? 1 : 0;
-    // Page switch (owner, 2026-11-28, third pass): surfaces fade in 140ms, the heading reveals
-    // from a mask and cards cascade by position (PageMotion in panel-data.slint).
-    private property <int> last-pane;
-    private property <color> side-bg: Theme.high-contrast ? Theme.canvas : Theme.dark ? Theme.card : Theme.card-3;
-    private property <length> tab-y: 56px + root.settings-index * 38px;
-    animate tab-y { duration: Theme.reduced ? 0ms : 380ms; easing: cubic-bezier(0.34,1.32,0.64,1); }
-    private property <float> entry-dir: 1;
-    animate entry-offset { duration: root.starting-entry || Theme.reduced ? 0ms : 140ms; easing: cubic-bezier(0.2,0,0,1); }
+    // Page switch: the title, then the content, arrive once (PageMotion in panel-data.slint).
+    private property <float> arrived: PageMotion.reveal(0px, 80, 380);
+    private property <length> rise: 12px * (1 - root.arrived);
     function enter-page() {
+        PanelTip.text = "";
         PageMotion.reduced = Theme.reduced;
         PageMotion.started = animation-tick();
-        PageMotion.live = true;
+        PageMotion.live = !Theme.reduced;
         page-motion-stop.running = false;
-        page-motion-stop.running = true;
-        root.starting-entry = !Theme.reduced;
-        entry-frame.running = false;
-        entry-frame.running = root.starting-entry;
+        page-motion-stop.running = PageMotion.live;
     }
     page-motion-stop := Timer { interval: 900ms; running: false; triggered => { self.running = false; PageMotion.live = false; } }
-    entry-frame := Timer { interval: 16ms; running: false; triggered => { self.running = false; root.starting-entry = false; } }
     private property <length> control-focus-y: PanelData.focus-y;
-    changed control-focus-y => { PanelData.action("reveal-focus", ""); }
+    // Settings and the report form scroll from Rust; the feeds scroll themselves.
+    changed control-focus-y => {
+        if root.control-focus-y >= 0px && (root.page == 4 || PanelData.report-open) {
+            if !PanelData.report-open || root.report-scrolls { PanelData.action("reveal-focus", ""); }
+            PanelData.focus-y = -1px;
+        }
+    }
+    private property <bool> report-scrolls;
     modal-popup := PopupWindow {
         x: 0px; y: 0px; width: root.width; height: root.height;
         close-policy: no-auto-close; forward-focus: modal;
         modal := FocusScope {
-        focus-on-tab-navigation: false;
-        capture-key-pressed(event) => { if event.text == Key.Escape { root.cancel-modal(); return accept; } return reject; }
-        Rectangle { width: root.width; height: root.height; background: #140f0559;
-            private property <bool> shown; init => { self.shown = true; } opacity: self.shown ? 1 : 0; animate opacity { duration: Theme.reduced ? 0ms : 150ms; }
-            TouchArea { clicked => { root.cancel-modal(); } } }
-        if root.leave-open : ModalBox { x: (root.width - 340px) / 2; y: (root.height - self.height) / 2; width: 340px;
-            title: "Save changes?"; body: "You changed settings and have not saved them.";
-            HorizontalLayout { height: 32px; spacing: 8px; alignment: end; Action { text: "Discard"; quiet: true; clicked => { root.leave(false); } } Action { text: "Save"; primary: true; clicked => { root.leave(true); } } }
-        }
-        if root.confirmation-key != "" : ModalBox { x: (root.width - 340px) / 2; y: (root.height - self.height) / 2; width: 340px;
-            title: root.confirmation-action == "close" ? "Close session?" : "Compact session?";
-            body: root.confirmation-action == "close" ? "Closes this agent process and removes its pending requests." : "Queues /compact when the session is idle and has no pending requests.";
-            HorizontalLayout { spacing: 8px; alignment: end; Action { text: "Cancel"; quiet: true; clicked => { root.cancel-modal(); } } Action { text: "Confirm"; primary: true; clicked => { PanelData.action(root.confirmation-action,root.confirmation-key); root.confirmation-key = ""; modal-popup.close(); } } }
-        }
-        if PanelData.report-open : PanelCard { x: (root.width - 680px) / 2; y: 24px; width: 680px; height: root.height - 48px;
-            report-scroll := Flickable { content-y <=> PanelData.report-y; x: 20px; y: 20px; width: parent.width - 40px; height: parent.height - 80px; content-width: self.width; content-height: report-layout.preferred-height;
-                report-layout := VerticalLayout { width: parent.width - 10px; spacing: 10px;
-                    Heading { text: "Report an issue"; }
-                    Caption { text: "Nubi adds your versions and setup. It never sends tokens or code. Nothing is posted until you press Submit on GitHub."; min-height: 36px; }
-                    TextField { multiline: true; text <=> PanelData.report-text; height: 84px; label: "What went wrong?"; }
-                    HorizontalLayout { spacing: 8px;
-                        Action { text: "Claude"; enabled: !PanelData.report-busy; clicked => { PanelData.action("draft-report","claude"); } }
-                        Action { text: "Codex"; enabled: !PanelData.report-busy; clicked => { PanelData.action("draft-report","codex"); } }
-                        Action { text: "Fill in myself"; enabled: !PanelData.report-busy; clicked => { PanelData.action("manual-report",""); } }
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => { if event.text == Key.Escape { root.cancel-modal(); return accept; } return reject; }
+            Rectangle { x: 0px; y: 0px; width: root.width; height: root.height; background: Theme.dark ? #00000080 : #1d1b1740;
+                private property <bool> shown; init => { self.shown = true; } opacity: self.shown ? 1 : 0; animate opacity { duration: Theme.reduced ? 0ms : 180ms; }
+                TouchArea { clicked => { root.cancel-modal(); } } }
+            if root.leave-open : Dialog { x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+                title: "Save changes?"; body: "You changed something here and have not saved it."; error: root.status;
+                PanelButton { text: "Discard"; reveals: false; clicked => { root.leave(false); } }
+                Rectangle { horizontal-stretch: 1; }
+                PanelButton { text: "Save"; primary: true; reveals: false; clicked => { root.leave(true); } }
+            }
+            // Only closing asks first: it ends a process. Compact can be cancelled from the same button.
+            if root.confirmation-key != "" : Dialog { x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+                title: "Close " + (root.confirmation-name == "" ? "this session" : root.confirmation-name) + "?"; body: "The agent stops right away and its open requests go away. Your files stay as they are.";
+                PanelButton { text: "Cancel"; reveals: false; clicked => { root.cancel-modal(); } }
+                Rectangle { horizontal-stretch: 1; }
+                PanelButton { text: "Close session"; danger: true; reveals: false; clicked => { PanelData.action(root.confirmation-action, root.confirmation-key); root.confirmation-key = ""; modal-popup.close(); } }
+            }
+            if PanelData.report-open : PanelSheet { x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; width: 680px; height: min(root.height - 48px, report-layout.preferred-height + 72px);
+                TouchArea { }
+                Flickable { x: 0px; y: 0px; width: parent.width; height: parent.height - 72px; content-y <=> PanelData.report-y; content-width: self.width; content-height: report-layout.preferred-height;
+                    private property <bool> scrolls: self.content-height > self.height;
+                    changed scrolls => { root.report-scrolls = self.scrolls; }
+                    init => { root.report-scrolls = self.scrolls; }
+                    report-layout := VerticalLayout { x: 0px; width: parent.width; padding-left: 24px; padding-right: 24px; padding-top: 20px; padding-bottom: 8px; spacing: 10px;
+                        PanelName { text: "Report a problem"; font-size: 20px; height: 28px; }
+                        Caption { text: "Nothing is sent until you press Submit on GitHub. Read it there first."; }
+                        TextField { multiline: true; text <=> PanelData.report-text; height: 84px; label: "What went wrong?"; placeholder: "What went wrong?"; }
+                        HorizontalLayout { spacing: 6px; height: 32px;
+                            Caption { text: "Let someone fill it in:"; wrap: no-wrap; horizontal-stretch: 0; }
+                            PanelButton { text: "Claude"; enabled: !PanelData.report-busy; clicked => { PanelData.action("draft-report", "claude"); } }
+                            PanelButton { text: "Codex"; enabled: !PanelData.report-busy; clicked => { PanelData.action("draft-report", "codex"); } }
+                            PanelButton { text: "I will do it"; quiet: true; enabled: !PanelData.report-busy; clicked => { PanelData.action("manual-report", ""); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if PanelData.report-status != "" : Caption { text: PanelData.report-status; }
+                        if PanelData.report-fields : VerticalLayout { for field[i] in PanelData.report-rows : FieldRow { field: field; bare: true; top: i == 0; } }
                     }
-                    Caption { text: PanelData.report-status; min-height: 24px; }
-                    if PanelData.report-fields : VerticalLayout { spacing: 8px; for field in PanelData.report-rows : FieldRow { field: field; } }
+                }
+                Hair { inset: 0px; y: parent.height - 72px + 8px; visible: root.report-scrolls; }
+                HorizontalLayout { x: parent.width - self.width - 20px; y: parent.height - 50px; width: self.preferred-width; height: 32px; spacing: 6px;
+                    PanelButton { text: "Cancel"; quiet: true; reveals: false; clicked => { root.cancel-modal(); } }
+                    if PanelData.report-fields : PanelButton { text: "Open on GitHub"; primary: true; reveals: false; enabled: !PanelData.report-busy; clicked => { PanelData.action("open-report", ""); } }
                 }
             }
-            HorizontalLayout { x: 20px; y: parent.height - 52px; spacing: 8px; Action { text: "Cancel"; clicked => { root.cancel-modal(); } } Action { text: "Open on GitHub"; primary: true; enabled: PanelData.report-fields && !PanelData.report-busy; clicked => { PanelData.action("open-report",""); } } }
-        }
         }
     }
 }

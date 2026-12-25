@@ -1,14 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
 mod alert_content;
 mod alert_content_motion;
 mod alert_popup;
 mod alert_text;
 mod alerts;
+mod backdrop;
 mod controls;
+mod tools;
 mod media;
 mod icon_frames;
-mod equalizer_motion;
 mod host;
 mod launcher;
 mod motion;
@@ -21,12 +23,16 @@ mod panel_settings;
 mod shape;
 mod singleton;
 mod sounds;
+mod surface;
 mod spring;
 mod tray;
 mod ui;
+#[cfg(test)]
+mod ui_test;
 mod update_transport;
 mod updater;
 mod usage_color;
+mod watch;
 
 slint::include_modules!();
 
@@ -63,8 +69,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        Some("--compact-session") => {
-            std::process::exit(if session_actions::compact_helper(&arguments).is_ok() {
+        Some("--find-window") => {
+            std::process::exit(i32::from(session_actions::window_helper(&arguments).is_err()))
+        }
+        Some("--type-session") => {
+            std::process::exit(if session_actions::type_helper(&arguments).is_ok() {
                 0
             } else {
                 1
@@ -81,6 +90,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for argument in arguments.iter().skip(1) {
         match argument.as_str() {
             "--settings" => action = Some(singleton::Action::Settings),
+            "--agents" => action = Some(singleton::Action::Agents),
             "--launcher" => action = Some(singleton::Action::Launcher),
             _ if argument.starts_with("--exit-after=") && nubi_core::isolation::development() => {
                 exit_after = Some(std::time::Duration::from_secs(argument[13..].parse()?));
@@ -111,6 +121,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
             nubi_core::poller::start(worker_host.clone());
+            agents::start(worker_host.clone());
             updater::start(worker_host);
             let _ = stop.await;
         });

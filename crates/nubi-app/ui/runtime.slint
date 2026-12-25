@@ -1,45 +1,30 @@
 import { Theme } from "theme.slint";
+import { Kit, Quiet } from "kit.slint";
+import { ProviderMark } from "parity-widgets.slint";
 
-// Launcher/update controls use the notch palette, independently of panel actions.
-component RuntimeAction inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary;
+// One agent to start: its mark, its name and its key. The last one used is ready for Enter.
+component Agent inherits Rectangle {
+    in property <string> provider;
+    in property <string> name;
+    in property <string> letter;
     in property <bool> selected;
-    in property <bool> quiet;
     in property <bool> enabled: true;
-    out property <bool> has-focus: keys.has-focus;
     callback clicked();
     callback focused();
     forward-focus: keys;
-    min-width: label.preferred-width + (root.quiet ? 0px : 32px);
-    height: 34px;
-    border-radius: 12px;
-    opacity: root.enabled ? 1 : 0.5;
-    background: root.quiet ? transparent : root.primary ? (touch.pressed ? Theme.notch-action.darker(0.12) : touch.has-hover ? Theme.notch-action-hover : Theme.notch-action)
-        : touch.pressed ? Theme.notch-ink-14 : touch.has-hover ? Theme.row-hover : Theme.row;
-    animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
-    border-width: root.selected ? 1.5px : 0px;
-    border-color: Theme.notch-action;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
+    height: 56px; border-radius: Kit.card;
+    background: touch.has-hover || root.selected ? Theme.ctl-tile-press : Theme.row;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    transform-scale: touch.pressed && !Theme.reduced ? 0.97 : 1;
+    animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
+    border-width: keys.has-focus ? 2px : Theme.high-contrast ? 1px : 0px; border-color: keys.has-focus ? Theme.info : Theme.ink;
+    accessible-role: button; accessible-label: "Start " + root.name; accessible-description: "Shortcut " + root.letter;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    if keys.has-focus : Rectangle {
-        x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
-        border-radius: 14px; border-width: 2px; border-color: Theme.notch-action;
-    }
-    label := Text {
-        width: 100%; height: 100%; text: root.text;
-        color: root.primary ? Theme.notch-action-ink : root.selected || touch.has-hover ? Theme.ink : Theme.ink-2;
-        font-family: Theme.font; font-size: root.quiet ? 12px : 13px; font-weight: 500;
-        horizontal-alignment: root.quiet ? left : center; vertical-alignment: center;
-    }
-    touch := TouchArea {
-        enabled: root.enabled; mouse-cursor: pointer;
-        clicked => { keys.focus(); root.clicked(); }
-    }
-    keys := FocusScope {
-        enabled: root.enabled;
+    ProviderMark { x: 16px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; provider: root.provider; }
+    Text { x: 46px; height: 100%; text: root.name; color: Theme.ink; font-family: Theme.semibold; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+    Text { x: parent.width - self.width - 16px; height: 100%; text: root.letter; color: Theme.ink-2; font-size: 12px; vertical-alignment: center; }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { keys.focus(); root.clicked(); } }
+    keys := FocusScope { width: 0px; height: 0px; enabled: root.enabled;
         changed has-focus => { if self.has-focus { root.focused(); } }
         key-pressed(event) => {
             if event.text == " " || event.text == "\n" { root.clicked(); return accept; }
@@ -74,16 +59,22 @@ export component NativeLauncher inherits Window {
             if event.text == "\n" { root.run(root.selected == 0 ? "claude" : "codex"); return accept; }
             return reject;
         }
-        Rectangle { x: 4px; y: 4px; width: 332px; height: 168px; border-radius: 16px; background: Theme.notch-bg;
-            VerticalLayout { padding: 12px; spacing: 8px;
-                Text { text: "Open in terminal"; color: Theme.ink; font-size: 14px; font-weight: 500; }
-                Text { text: root.dir; color: Theme.ink-3; font-size: 11px; overflow: elide; }
-                HorizontalLayout { spacing: 8px; visible: root.error == "";
-                    claude := RuntimeAction { text: "Claude   C"; selected: root.selected == 0; enabled: root.error == ""; focused => { root.selected = 0; } clicked => { root.run("claude"); } }
-                    codex := RuntimeAction { text: "Codex   X"; selected: root.selected == 1; enabled: root.error == ""; focused => { root.selected = 1; } clicked => { root.run("codex"); } }
+        // The card hugs its content; the window around it is see-through.
+        Rectangle { x: 4px; y: 4px; width: parent.width - 8px; height: content.preferred-height; border-radius: 24px; background: Theme.notch-bg;
+            border-width: Theme.high-contrast || Theme.skinned ? 1px : 0px; border-color: Theme.high-contrast ? Theme.ink : Theme.edge;
+            content := VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; padding: 16px; spacing: 12px;
+                VerticalLayout { spacing: 2px;
+                    Text { text: root.error == "" ? "Start an agent in this folder" : "Nothing was opened"; color: Theme.ink; font-family: Theme.semibold; font-size: 15px; font-weight: 600; }
+                    // The end of a path says where, so a long one loses its start.
+                    if root.error == "" : line := Rectangle { height: path.preferred-height; clip: true;
+                        path := Quiet { x: self.preferred-width > parent.width ? parent.width - self.preferred-width : 0px; y: 0px; width: self.preferred-width; text: root.dir; }
+                        Rectangle { visible: path.preferred-width > line.width; x: 0px; y: 0px; width: 14px; height: 100%; background: Theme.notch-bg; Quiet { x: 0px; y: 0px; text: "…"; } } }
+                    if root.error != "" : Rectangle { height: reason.preferred-height; reason := Quiet { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: root.error; wrap: word-wrap; } }
                 }
-                if root.error != "" : Text { text: root.error; color: Theme.bad; font-size: 12px; wrap: word-wrap; }
-                Text { text: root.error == "" ? "Arrows to choose, Enter to open, Esc to close" : "Esc to close"; color: Theme.ink-2; font-size: 11px; }
+                HorizontalLayout { spacing: 8px; visible: root.error == ""; height: root.error == "" ? 56px : 0px;
+                    claude := Agent { provider: "claude"; name: "Claude"; letter: "C"; enabled: root.error == ""; selected: root.selected == 0; focused => { root.selected = 0; } clicked => { root.run("claude"); } }
+                    codex := Agent { provider: "codex"; name: "Codex"; letter: "X"; enabled: root.error == ""; selected: root.selected == 1; focused => { root.selected = 1; } clicked => { root.run("codex"); } }
+                }
             }
         }
     }

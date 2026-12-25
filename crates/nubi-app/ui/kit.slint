@@ -1,0 +1,424 @@
+// Shared parts of the notch design. Rules: docs/design-language.md.
+import { Theme } from "theme.slint";
+import { NotchData } from "notch-data.slint";
+
+// One hint for a whole pane, drawn over its content so rows below cannot cover it.
+export global Kit {
+    // The person moves with the keyboard: only then does the focused control get a ring. A click turns it off.
+    in-out property <bool> keys: true;
+    in-out property <string> tip;
+    in-out property <length> tip-x;
+    in-out property <length> tip-y;
+    in-out property <length> tip-height;
+    out property <easing> settle: cubic-bezier(0.16, 1, 0.3, 1);
+    out property <length> card: 16px;
+    // Each tool has one color of its own. It marks the tool, not a state.
+    public pure function tint(tool: int) -> color {
+        return Theme.high-contrast ? Theme.ink
+            : tool == 1 || tool == 2 ? (Theme.dark ? #ff9f0a : #b86200) : tool == 3 ? (Theme.dark ? #b18cff : #6f45d8)
+            : tool == 4 ? (Theme.dark ? #ff6b88 : #c92f55) : tool == 5 ? (Theme.dark ? #ffd60a : #8a6a00)
+            : tool == 7 || tool == 9 ? (Theme.dark ? #30d158 : #1c7f3c) : tool == 0 ? (Theme.dark ? #5ac8d8 : #0c7685) : (Theme.dark ? #409cff : #0a66cc);
+    }
+    pure function two(value: int) -> string { return (value < 10 ? "0" : "") + value; }
+    // "25:00", "1:30:00".
+    public pure function clock(minutes: float) -> string {
+        return floor(minutes) >= 60 ? floor(minutes / 60) + ":" + root.two(mod(floor(minutes), 60)) + ":" + root.two(mod(round(minutes * 60), 60))
+            : root.two(floor(minutes)) + ":" + root.two(mod(round(minutes * 60), 60));
+    }
+    // A mark on a dial: "25", "1h", "1:30".
+    public pure function mark(minutes: int) -> string { return minutes < 60 ? minutes : mod(minutes, 60) == 0 ? floor(minutes / 60) + "h" : floor(minutes / 60) + ":" + root.two(mod(minutes, 60)); }
+}
+
+// The end of a cut row runs into the ground.
+export component Fade inherits Rectangle {
+    in property <bool> right;
+    private property <color> ground: Theme.ground(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+    background: root.right ? @linear-gradient(90deg, root.ground.with-alpha(0) 0%, root.ground 100%) : @linear-gradient(90deg, root.ground 0%, root.ground.with-alpha(0) 100%);
+}
+
+// The lit upper edge of a raised tile.
+export component Shine inherits Rectangle {
+    in property <length> corner;
+    if Theme.skinned : Rectangle { x: root.corner * 0.7; y: 0px; width: max(0px, root.width - root.corner * 1.4); height: Theme.pixel; background: Theme.shine; }
+}
+
+// Line icons on a 24-unit grid (Lucide shapes).
+export component Glyph inherits Path {
+    in property <string> name;
+    in property <brush> ink: Theme.ink;
+    width: 16px; height: 16px; // Icon size.
+    viewbox-width: 24; viewbox-height: 24; fill: name == "play" || name == "pause" || name == "stop" || name == "pinned" ? root.ink : transparent; stroke: root.ink; stroke-width: 1.4px;
+    stroke-line-cap: round;
+    commands: name == "back" ? "M15 18l-6-6 6-6"
+        : name == "forward" ? "M9 18l6-6-6-6"
+        : name == "close" ? "M18 6 6 18M6 6l12 12"
+        : name == "search" ? "M21 21l-4.3-4.3M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0"
+        : name == "play" ? "M8 5l11 7-11 7z"
+        : name == "pause" ? "M7 5h3v14H7zM14 5h3v14h-3z"
+        : name == "stop" ? "M7 7h10v10H7z"
+        : name == "reset" ? "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5"
+        : name == "pin" || name == "pinned" ? "M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+        : name == "copy" ? "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"
+        : name == "folder" ? "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"
+        : name == "out" ? "M7 7h10v10M7 17L17 7"
+        : name == "reply" ? "M9 17 4 12l5-5M20 18v-2a4 4 0 0 0-4-4H4"
+        : name == "send" ? "M12 19V5M5 12l7-7 7 7"
+        : name == "stopwatch" ? "M20 14a8 8 0 1 1-16 0a8 8 0 0 1 16 0M12 14l3-3M10 2h4"
+        : name == "delete" ? "M21 5H9l-7 7 7 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1zM17 9l-6 6M11 9l6 6"
+        : name == "swap" ? "M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"
+        : name == "warning" ? "M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"
+        : name == "check" ? "M20 6 9 17l-5-5"
+        : name == "note" ? "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.4 2.6a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"
+        : name == "calculator" ? "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM8 6.500h8M8 12h.4M12 12h.4M16 12h.4M8 17h.4M12 17h.4M16 17h.4"
+        : name == "ruler" ? "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0zM14.5 12.5l2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"
+        : name == "dropper" ? "M15 7l3-3a2.1 2.1 0 0 1 3 3l-3 3M14 6l5 5M15 8 5 18l-1 3 3-1L17 10M8 15l3 3"
+        : name == "cup" ? "M17 9h1a4 4 0 1 1 0 8h-1M3 9h14v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zM7 3v2.500M13 3v2.500"
+        : name == "lock" ? "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7 11V7a5 5 0 0 1 10 0v4"
+        : name == "down" ? "M6 9l6 6 6-6" : name == "up" ? "M6 15l6-6 6 6"
+        : name == "edit" ? "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" : name == "more" ? "M4.5 12h1M11.5 12h1M18.5 12h1"
+        : name == "pulse" ? "M22 12h-4l-3 9L9 3l-3 9H2"
+        : "M12 5v14M5 12h14";
+}
+
+// One sign per state of an agent: shape and color, so neither is needed alone.
+export component Sign inherits Rectangle {
+    in property <string> state;
+    in property <bool> lit: true;
+    in property <color> calm: Theme.ink-2;
+    private property <bool> needs: root.state == "Needs you";
+    private property <string> glyph: root.state == "May be stuck" ? "warning" : root.state == "Finished" ? "check" : root.state == "Stopped early" ? "close" : root.state == "Stopped" ? "stop" : "";
+    private property <color> ink: root.needs ? Theme.warn : root.state == "Working" || root.state == "Sending" ? Theme.ok : root.state == "May be stuck" || root.state == "Stopped early" ? Theme.notch-bad : root.calm;
+    width: 14px; height: 14px; // An icon.
+    if root.glyph != "" : Glyph { width: 100%; height: 100%; name: root.glyph; ink: root.ink; }
+    if root.glyph == "" : Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: root.needs ? 10px : 8px; height: self.width; border-radius: self.width / 2;
+        // Filled: at work or waiting for you. A ring: ready.
+        background: root.needs || root.ink == Theme.ok ? root.ink : transparent; border-width: 1.5px; border-color: root.ink;
+        opacity: root.needs && !root.lit ? 0.15 : 1; animate opacity { duration: Theme.reduced ? 0ms : 250ms; }
+    }
+}
+
+// The state of an agent on the whole surface that stands for it, so it can be read from the corner of the eye:
+// needs you blinks amber, stuck pulses red, finished flashes green and stays tinted, work moves along the bottom line.
+export component Effect inherits Rectangle {
+    in property <string> state;
+    in property <string> key;
+    in property <bool> lit: true; // The blink, shared with the sign.
+    in property <bool> live: true; // On show. Nothing runs out of sight.
+    in property <length> inset; // Where the bottom line starts, clear of a round corner.
+    private property <bool> asking: root.state == "Needs you";
+    private property <bool> stuck: root.state == "May be stuck";
+    private property <bool> done: root.state == "Finished";
+    private property <bool> moving: root.state == "Working" || root.state == "Sending";
+    out property <color> tone: root.asking ? Theme.warn : root.stuck ? Theme.notch-bad : root.done || root.moving ? Theme.ok : transparent;
+    private property <bool> swell; // The slow pulse of a stuck agent.
+    private property <int> flashes; // Left to show after it finished.
+    private property <float> sweep; // Where the light of a working agent is, 0 to 1.
+    private property <string> was-key;
+    init => { root.was-key = root.key; }
+    // Agents change places: only a change of the same agent is news.
+    changed state => { root.flashes = root.done && root.was-key == root.key && !Theme.reduced ? 6 : 0; root.was-key = root.key; }
+    Timer { interval: 1100ms; running: root.live && root.stuck && !Theme.reduced; triggered => { root.swell = !root.swell; } }
+    Timer { interval: 260ms; running: root.live && root.flashes > 0; triggered => { root.flashes -= 1; } }
+    // 25 small steps a second: smooth enough for a line, and light on the processor.
+    Timer { interval: 40ms; running: root.live && root.moving && !Theme.reduced; triggered => { root.sweep = root.sweep >= 1 ? 0 : root.sweep + 0.02; } }
+    background: root.tone.with-alpha(Theme.high-contrast || root.moving ? 0
+        : root.asking ? (root.lit ? 0.26 : 0.06)
+        : root.stuck ? (root.swell ? 0.24 : 0.12)
+        : root.done ? (mod(root.flashes, 2) == 1 ? 0.34 : 0.10) : 0);
+    animate background { duration: Theme.reduced ? 0ms : root.stuck ? 1000ms : 220ms; easing: ease-in-out; }
+    if root.moving : Rectangle { x: root.inset; y: parent.height - 2px; width: parent.width - 2 * root.inset; height: 2px; clip: true; background: Theme.ok.with-alpha(Theme.reduced ? 0.6 : 0.2);
+        if !Theme.reduced : Rectangle { width: parent.width * 0.35; height: 100%; x: -self.width + (parent.width + self.width) * root.sweep; background: Theme.ok; }
+    }
+}
+
+// Everything clickable: hover, press, keyboard, focus ring and screen reader name in one place.
+// Nested buttons go inside as children and win over the surface below them.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    in property <bool> checkable;
+    in property <bool> checked;
+    in property <bool> draggable;
+    in property <color> rest: transparent;
+    in property <color> over: Theme.row-hover;
+    in property <float> shrink: 0.97;
+    out property <bool> hot: root.enabled && (touch.has-hover || (keys.has-focus && Kit.keys));
+    out property <bool> focused: keys.has-focus;
+    callback clicked();
+    callback menu(); // Right click.
+    callback dragged();
+    public function take-focus() { keys.focus(); }
+    private property <bool> drag-started;
+    private property <length> drag-x;
+    private property <length> drag-y;
+    background: root.enabled && (touch.has-hover || touch.pressed) ? root.over : root.rest;
+    animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    transform-scale: touch.pressed && !Theme.reduced ? root.shrink : 1;
+    animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
+    border-width: keys.has-focus && Kit.keys ? Theme.pixel * 2 : 0px; border-color: Theme.info;
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer;
+        pointer-event(event) => { if event.kind == down && event.button == right { root.menu(); } if event.kind == down { root.drag-started = false; root.drag-x = self.mouse-x; root.drag-y = self.mouse-y; } }
+        moved => { if root.draggable && self.pressed && !root.drag-started && abs(self.mouse-x - root.drag-x) + abs(self.mouse-y - root.drag-y) >= Theme.space { root.drag-started = true; root.dragged(); } }
+        clicked => { if !root.drag-started { NotchData.focus-input(); keys.focus(); root.clicked(); } }
+    }
+    // Zero size: over the TouchArea it would take the first click only to focus itself.
+    keys := FocusScope { width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => { if event.text == " " || event.text == "\n" { root.clicked(); return accept; } return reject; } }
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable; accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    private property <bool> hinting: root.hint != "" && root.hot;
+    changed hinting => {
+        if root.hinting { Kit.tip = root.hint; Kit.tip-x = root.absolute-position.x; Kit.tip-y = root.absolute-position.y; Kit.tip-height = root.height; }
+        else if Kit.tip == root.hint { Kit.tip = ""; }
+    }
+    @children
+}
+
+// A round icon button. `strong` is the one main action of a view.
+export component Round inherits Press {
+    in property <string> glyph;
+    in property <length> size: 32px;
+    in property <bool> strong;
+    in property <color> ink: Theme.ink;
+    width: root.size; height: root.size; border-radius: root.size / 2; shrink: 0.9;
+    rest: root.strong ? Theme.notch-action : transparent; over: root.strong ? Theme.notch-action-hover : Theme.ctl-tile-press;
+    opacity: root.enabled ? 1 : 0.4;
+    // Icons are half their button, down to 14px.
+    Glyph { width: max(14px, root.size * 0.42); height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        name: root.glyph; ink: root.strong ? Theme.notch-action-ink : root.ink; }
+}
+
+// A short choice or action in words.
+export component Chip inherits Press {
+    in property <string> text;
+    in property <bool> strong;
+    height: 32px; border-radius: 16px; shrink: 0.94; // Hit target.
+    preferred-width: words.preferred-width + 28px; min-width: 32px; horizontal-stretch: 0;
+    label: root.text; checkable: !root.strong && root.checked;
+    rest: root.strong ? Theme.notch-action : root.checked ? Theme.ctl-on : Theme.ctl-tile;
+    over: root.strong ? Theme.notch-action-hover : root.checked ? Theme.ctl-on : Theme.ctl-tile-press;
+    opacity: root.enabled ? 1 : 0.5;
+    if !root.strong && !root.checked : Shine { corner: 16px; }
+    words := Text { width: parent.width; height: parent.height; text: root.text; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        color: root.strong ? Theme.notch-action-ink : root.checked ? Theme.ctl-on-ink : Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 12px; }
+}
+
+// A few exclusive views on one track; the thumb glides.
+export component Switcher inherits Rectangle {
+    in property <[string]> names;
+    in property <int> current;
+    callback chosen(int);
+    private property <length> part: (root.width - 4px) / max(1, root.names.length);
+    height: 32px; border-radius: 16px; background: Theme.row; preferred-width: root.names.length * 88px; // Longest name plus its insets.
+    Rectangle { x: 2px + root.current * root.part; y: 2px; width: root.part; height: 28px; border-radius: 14px; background: Theme.ctl-tile-press;
+        animate x { duration: Theme.reduced ? 0ms : 380ms; easing: Kit.settle; } }
+    for name[index] in root.names : Press {
+        x: 2px + index * root.part; y: 2px; width: root.part; height: 28px; border-radius: 14px; over: transparent;
+        label: name; checkable: true; checked: root.current == index;
+        clicked => { root.chosen(index); }
+        Text { width: 100%; height: 100%; text: name; horizontal-alignment: center; vertical-alignment: center; font-family: Theme.semibold; font-weight: 600; font-size: 12px;
+            color: root.current == index || parent.hot ? Theme.ink : Theme.ink-2; animate color { duration: Theme.reduced ? 0ms : 180ms; } }
+    }
+}
+
+// Widgets sit on the black surface; a hairline separates them.
+export component Divider inherits Rectangle {
+    in property <bool> vertical;
+    preferred-width: 0px; min-width: root.vertical ? Theme.pixel : 0px; max-width: root.vertical ? Theme.pixel : 10000px;
+    preferred-height: 0px; min-height: root.vertical ? 0px : Theme.pixel; max-height: root.vertical ? 10000px : Theme.pixel;
+    background: Theme.high-contrast ? Theme.ink : Theme.notch-ink-12;
+}
+
+// Content glides in from `from` when it is created, then rests.
+export component Glide inherits Rectangle {
+    in property <length> from: 16px;
+    private property <float> shown: 0;
+    private property <float> clear: 0.45; // Never empty: going through the tools fast must not flash black.
+    animate shown { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
+    animate clear { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
+    init => { self.shown = 1; self.clear = 1; }
+    preferred-width: inner.preferred-width; min-width: 0px; height: inner.preferred-height;
+    opacity: root.clear;
+    inner := VerticalLayout { x: (1 - root.shown) * root.from; width: parent.width; height: self.preferred-height; alignment: start;
+        @children
+    }
+}
+
+export component Quiet inherits Text { color: Theme.ink-2; font-size: 12px; }
+
+// A ruler that turns under a fixed mark. Drag, flick, scroll, click a tick, or use the arrow keys.
+export component Dial inherits Rectangle {
+    in property <string> label;
+    in property <color> ink: Theme.ink;
+    in property <float> value; // In steps.
+    in property <float> live: -1; // Steps left while running; the ruler follows. Turning it then sets a new time.
+    in property <bool> fixed; // Shows, but cannot be turned.
+    in property <bool> plain; // Ticks only, where the number stands beside it.
+    private property <length> top: root.plain ? 2px : 22px;
+    in property <int> first: 1;
+    in property <int> last: 120;
+    in property <int> major: 5;
+    in property <int> minutes: 1; // Per step.
+    callback turned(int);
+    private property <length> gap: 9px;
+    private property <bool> dragging;
+    private property <float> held;
+    private property <float> held-from;
+    private property <length> from-x;
+    private property <length> last-x;
+    private property <float> speed;
+    private property <int> sent;
+    private property <float> now: root.live >= 0 ? root.live : root.value;
+    private property <float> at: root.dragging ? root.held : root.now;
+    animate at { duration: root.dragging || root.live >= 0 || Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
+    private property <int> count: ceil(root.width / root.gap) + 2;
+    private property <int> base: floor(root.at) - floor(root.count / 2);
+    function turn(step: float) { root.turned(max(root.first, min(root.last, round(step)))); }
+    // A mouse wheel moves from number to number; a trackpad moves tick by tick.
+    function roll(by: length) {
+        if abs(by) >= 30px { root.turn(by > 0px ? (floor(root.now / root.major + 0.01) + 1) * root.major : (ceil(root.now / root.major - 0.01) - 1) * root.major); }
+        else if by != 0px { root.turn(root.now + (by > 0px ? 1 : -1)); }
+    }
+    height: root.top + 40px; min-width: 0px; preferred-width: 360px; clip: true; // Numbers, ticks and the mark.
+    for index in root.count : tick := Rectangle {
+        private property <int> step: root.base + index;
+        private property <float> away: abs(self.step - root.at) / (root.count / 2);
+        private property <bool> named: mod(self.step, root.major) == 0;
+        visible: self.step >= (root.live >= 0 ? 0 : root.first) && self.step <= root.last;
+        x: root.width / 2 + (self.step - root.at) * root.gap; y: 0px; width: 0px; height: 100%;
+        opacity: max(0, 1 - self.away * self.away);
+        // On a plain ruler longer ticks stand where the numbers would be.
+        Rectangle { x: -1px; y: root.top + (tick.named || !root.plain ? 0px : 6px); width: 2px; height: tick.named || !root.plain ? 28px : 22px; border-radius: 1px; background: abs(tick.step - root.at) < 0.5 ? Theme.ink : root.ink; opacity: tick.step <= root.at + 0.5 ? 1 : 0.35; }
+        if tick.named && !root.plain : Text { x: -20px; y: 0px; width: 40px; height: 18px; text: Kit.mark(tick.step * root.minutes); horizontal-alignment: center; vertical-alignment: center; font-family: Theme.num; font-size: 13px; font-weight: 600;
+            color: abs(tick.step - root.at) < 0.5 ? Theme.ink : root.ink; opacity: tick.step <= root.at + 0.5 ? 1 : 0.5; }
+    }
+    Path { x: root.width / 2 - 5px; y: root.top + 32px; width: 10px; height: 7px; viewbox-width: 10; viewbox-height: 7; fill: root.ink; commands: "M5 0L10 7H0z"; }
+    TouchArea { enabled: !root.fixed; mouse-cursor: self.pressed ? grabbing : grab;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { NotchData.focus-input(); keys.focus(); root.from-x = self.mouse-x; root.last-x = self.mouse-x; root.held-from = root.at; root.held = root.at; root.sent = round(root.at); root.speed = 0; }
+            else if event.kind == PointerEventKind.up {
+                if root.dragging { root.turn(root.held + root.speed); } else { root.turn(root.at + (self.mouse-x - root.width / 2) / root.gap); }
+                root.dragging = false;
+            } else if event.kind == PointerEventKind.cancel { root.dragging = false; }
+        }
+        moved => {
+            if abs(self.mouse-x - root.from-x) > 3px { root.dragging = true; }
+            if root.dragging {
+                root.speed = (root.last-x - self.mouse-x) / 2px; root.last-x = self.mouse-x;
+                root.held = max(root.first, min(root.last, root.held-from - (self.mouse-x - root.from-x) / root.gap));
+                if round(root.held) != root.sent { root.sent = round(root.held); root.turn(root.held); }
+            }
+        }
+        scroll-event(event) => {
+            root.roll(event.delta-y + event.delta-x);
+            return accept;
+        }
+    }
+    if keys.has-focus && Kit.keys : Rectangle { border-radius: 8px; border-width: Theme.pixel * 2; border-color: Theme.info; }
+    keys := FocusScope { width: 0px; height: 0px; enabled: !root.fixed;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow { root.turn(root.now + 1); return accept; }
+            if event.text == Key.LeftArrow { root.turn(root.now - 1); return accept; }
+            if event.text == Key.UpArrow { root.turn(root.now + root.major); return accept; }
+            if event.text == Key.DownArrow { root.turn(root.now - root.major); return accept; }
+            return reject;
+        } }
+    accessible-role: slider; accessible-label: root.label; accessible-value: round(root.now) * root.minutes; accessible-value-minimum: root.first * root.minutes; accessible-value-maximum: root.last * root.minutes; accessible-value-step: root.minutes;
+    accessible-action-increment => { root.turn(root.now + 1); }
+    accessible-action-decrement => { root.turn(root.now - 1); }
+}
+
+// A picker wheel: the choice sits in the band. Drag, scroll, click a neighbour, or use the arrow keys.
+export component Wheel inherits Rectangle {
+    in property <string> label;
+    in property <[string]> names;
+    in property <int> current;
+    in property <color> ink: Theme.ink;
+    callback chosen(int);
+    private property <length> line: 32px;
+    private property <bool> dragging;
+    private property <float> held;
+    private property <float> held-from;
+    private property <length> from-y;
+    private property <float> at: root.dragging ? root.held : root.current;
+    animate at { duration: root.dragging || Theme.reduced ? 0ms : 380ms; easing: Kit.settle; }
+    function choose(index: float) { root.chosen(max(0, min(root.names.length - 1, round(index)))); }
+    width: 72px; height: 152px; clip: true; // Longest unit, and the height of the keys beside it.
+    Rectangle { x: 0px; y: (parent.height - root.line) / 2; width: 100%; height: root.line; border-radius: 10px; background: Theme.ctl-tile; border-width: keys.has-focus && Kit.keys ? Theme.pixel * 2 : 0px; border-color: Theme.info; }
+    for name[index] in root.names : Text { private property <float> away: abs(index - root.at);
+        x: 0px; y: (root.height - root.line) / 2 + (index - root.at) * root.line; width: root.width; height: root.line; text: name; horizontal-alignment: center; vertical-alignment: center;
+        opacity: max(0, 1 - self.away * 0.38); font-family: Theme.font; font-size: self.away < 0.5 ? 17px : 15px; font-weight: self.away < 0.5 ? 600 : 400; color: self.away < 0.5 ? root.ink : Theme.ink; }
+    TouchArea { mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { NotchData.focus-input(); keys.focus(); root.from-y = self.mouse-y; root.held-from = root.at; root.held = root.at; }
+            else if event.kind == PointerEventKind.up {
+                if root.dragging { root.choose(root.held); } else { root.choose(root.at + (self.mouse-y - root.height / 2) / root.line); }
+                root.dragging = false;
+            } else if event.kind == PointerEventKind.cancel { root.dragging = false; }
+        }
+        moved => {
+            if abs(self.mouse-y - root.from-y) > 3px { root.dragging = true; }
+            if root.dragging { root.held = max(-0.4, min(root.names.length - 0.6, root.held-from - (self.mouse-y - root.from-y) / root.line)); }
+        }
+        scroll-event(event) => { if event.delta-y != 0px { root.choose(root.current + (event.delta-y < 0px ? 1 : -1)); } return accept; }
+    }
+    keys := FocusScope { width: 0px; height: 0px;
+        key-pressed(event) => {
+            if event.text == Key.DownArrow { root.choose(root.current + 1); return accept; }
+            if event.text == Key.UpArrow { root.choose(root.current - 1); return accept; }
+            return reject;
+        } }
+    accessible-role: combobox; accessible-label: root.label; accessible-value: root.names[root.current];
+    accessible-action-increment => { root.choose(root.current + 1); }
+    accessible-action-decrement => { root.choose(root.current - 1); }
+}
+
+// A row of cards wider than the notch. The wheel moves it; arrows appear where more follows.
+export component Strip inherits Rectangle {
+    in property <length> content;
+    private property <length> offset;
+    private property <length> end: min(0px, root.width - root.content);
+    animate offset { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
+    changed end => { root.offset = max(root.end, root.offset); }
+    function move(by: length) { root.offset = max(root.end, min(0px, root.offset + by)); }
+    // Keeps a card reached by keyboard in view.
+    public function reveal(at: length, size: length) {
+        if at + root.offset < 0px { root.offset = max(root.end, -at); }
+        else if at + size + root.offset > root.width { root.offset = max(root.end, root.width - at - size); }
+    }
+    min-width: 0px; preferred-width: root.content; clip: true;
+    area := TouchArea { scroll-event(event) => { if root.end >= 0px { return reject; } root.move((event.delta-y + event.delta-x) * 1.5); return accept; }
+        Rectangle { x: root.offset; y: 0px; width: root.content; height: 100%; @children }
+        // More follows: the edge fades, and an arrow comes with the pointer. Inside the area, so pointing at the arrow keeps it there.
+        if root.offset < -1px : Fade { x: 0px; width: 40px; height: 100%; }
+        if root.offset > root.end + 1px : Fade { x: parent.width - 40px; width: 40px; height: 100%; right: true; }
+        if root.offset < -1px && area.has-hover : Round { x: 4px; y: (parent.height - 32px) / 2; glyph: "back"; label: "Earlier"; rest: Theme.notch-bg; over: Theme.ctl-tile-press; border-width: Theme.pixel; border-color: Theme.notch-ink-14; clicked => { root.move(root.width * 0.8); } }
+        if root.offset > root.end + 1px && area.has-hover : Round { x: parent.width - 36px; y: (parent.height - 32px) / 2; glyph: "forward"; label: "More"; rest: Theme.notch-bg; over: Theme.ctl-tile-press; border-width: Theme.pixel; border-color: Theme.notch-ink-14; clicked => { root.move(-root.width * 0.8); } }
+    }
+}
+
+// One key of a number pad. `tone`: 0 a digit, 1 a helper, 2 an operator.
+export component PadKey inherits Press {
+    in property <string> text;
+    in property <string> glyph;
+    in property <int> tone;
+    in property <color> ink: Theme.ink;
+    border-radius: self.height / 2; shrink: 0.9; label: root.text;
+    rest: root.tone == 2 ? root.ink : root.tone == 1 ? Theme.ctl-tile-press : Theme.ctl-tile; over: root.tone == 2 ? root.ink.mix(Theme.ink, 0.8) : Theme.high-contrast ? Theme.ctl-tile : Theme.track.with-alpha(0.32);
+    if root.glyph == "" : Text { width: 100%; height: 100%; text: root.text; horizontal-alignment: center; vertical-alignment: center; font-family: Theme.num; font-size: 18px; font-weight: 500; color: root.tone == 2 ? Theme.warn-ink : Theme.ink; }
+    if root.glyph != "" : Glyph { x: (parent.width - 18px) / 2; y: (parent.height - 18px) / 2; width: 18px; height: 18px; name: root.glyph; }
+}
+
+// The one strong button of a tool, in the tool's color.
+export component Main inherits Press {
+    in property <string> text;
+    in property <color> ink;
+    in property <bool> quiet;
+    height: 44px; border-radius: 22px; shrink: 0.95; label: root.text; min-width: 104px; preferred-width: words.preferred-width + 44px; horizontal-stretch: 0; // Same width for Start, Pause and Resume.
+    rest: root.quiet || Theme.high-contrast ? Theme.ctl-tile : root.ink; over: root.quiet || Theme.high-contrast ? Theme.ctl-tile-press : root.ink.brighter(0.15);
+    border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
+    private property <bool> bright: 0.299 * root.ink.red + 0.587 * root.ink.green + 0.114 * root.ink.blue > 130;
+    words := Text { width: 100%; height: 100%; text: root.text; horizontal-alignment: center; vertical-alignment: center; color: root.quiet || Theme.high-contrast ? Theme.ink : root.bright ? black : white; font-family: Theme.semibold; font-size: 15px; font-weight: 600; }
+}

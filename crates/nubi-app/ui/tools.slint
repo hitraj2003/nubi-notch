@@ -1,0 +1,492 @@
+// Tools: one at a time. The tool you used last is open; the words below it change it, like the modes of a camera.
+import { Theme } from "theme.slint";
+import { ToolsData, MonitorRow, ShelfRow, ClipboardRow } from "tools-data.slint";
+import { NotchData } from "notch-data.slint";
+import { Hint } from "parity-widgets.slint";
+import { Kit, Glyph, Press, Round, Chip, Switcher, Glide, Quiet, Dial, Wheel, Strip, Fade, PadKey } from "kit.slint";
+
+// Text entry shared by every tool: keeps the notch open while typing and scrolls to the caret.
+component Entry inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> multiline;
+    in property <length> size: Theme.body-size;
+    in property <int> weight: 400;
+    in property <bool> numeric;
+    in property <TextHorizontalAlignment> align: left;
+    in-out property <string> text;
+    // Takes what is typed while no field has focus.
+    in property <bool> catches;
+    // What is caught starts over instead of going on.
+    in property <bool> fresh;
+    private property <string> caught: root.catches ? ToolsData.typed : "";
+    changed caught => { if root.caught != "" { root.text = root.fresh ? root.caught : root.text + root.caught; ToolsData.typed = ""; root.focus-end(); root.edited(root.text); } }
+    out property <bool> focused: editor.has-focus;
+    callback edited(string);
+    callback accepted();
+    callback escaped() -> bool;
+    // Left and right, before the caret gets them.
+    callback stepped(int) -> bool;
+    // Focus alone keeps the notch open. Without it, only writing does.
+    in property <bool> holds: true;
+    public function take-focus() { editor.focus(); }
+    public function focus-end() { editor.focus(); editor.set-selection-offsets(100000, 100000); }
+    private property <string> family: root.numeric ? Theme.num : Theme.font;
+    min-width: 0px; preferred-width: max(measure.preferred-width, ghost.preferred-width) + 2px; // Room for the caret.
+    height: max(measure.preferred-height, ghost.preferred-height);
+    ghost := Text { visible: root.text == ""; width: 100%; text: root.placeholder; color: Theme.ink-3; font-family: root.family; font-size: root.size; font-weight: root.weight; overflow: elide; horizontal-alignment: root.align; }
+    // An empty editor keeps one line as its text-entry hit target.
+    measure := Text { visible: false; width: root.width; text: root.text == "" ? " " : root.text; wrap: root.multiline ? word-wrap : no-wrap; font-family: root.family; font-size: root.size; font-weight: root.weight; }
+    editor := TextInput { width: 100%; height: 100%; text <=> root.text; single-line: !root.multiline; wrap: root.multiline ? word-wrap : no-wrap;
+        color: Theme.ink; font-family: root.family; font-size: root.size; font-weight: root.weight; horizontal-alignment: root.align;
+        edited => { ToolsData.editing = self.has-focus; root.edited(self.text); }
+        accepted => { root.accepted(); }
+        key-pressed(event) => { if event.text == Key.Escape && root.escaped() { return accept; }
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) && root.stepped(event.text == Key.LeftArrow ? -1 : 1) { return accept; }
+            return reject; }
+        changed has-focus => { ToolsData.editing = self.has-focus && root.holds; if self.has-focus { NotchData.focus-y = self.absolute-position.y; NotchData.focus-input(); } }
+        cursor-position-changed(position) => { if self.has-focus { NotchData.focus-y = self.absolute-position.y + position.y; } }
+        accessible-label: root.label;
+    }
+}
+
+// Out of sight until something is typed, then it says what Enter does.
+component CommandLine inherits Rectangle {
+    in property <bool> catches;
+    // The line is empty again: keys go back to the view.
+    callback done();
+    out property <bool> shown: entry.focused || ToolsData.command != "";
+    private property <bool> asked: ToolsData.command-answer != "";
+    height: !root.shown ? 0px : root.asked ? 100px : 60px; // One row to type in, one for the answer, and the gap below.
+    animate height { duration: Theme.reduced ? 0ms : 320ms; easing: Kit.settle; }
+    clip: true;
+    Rectangle { x: 0px; y: 0px; width: 100%; height: root.asked ? 84px : 44px; border-radius: Kit.card; background: Theme.ctl-tile;
+        TouchArea { y: 0px; height: 44px; mouse-cursor: MouseCursor.text; clicked => { entry.take-focus(); } }
+        Glyph { x: 14px; y: 14px; name: "search"; ink: Theme.ink-2; }
+        entry := Entry { x: 42px; y: (44px - self.height) / 2; width: parent.width - 56px; size: 15px; label: "Type a command"; catches: root.catches;
+            placeholder: "25m, 12*4 or note buy milk"; text <=> ToolsData.command;
+            edited(value) => { ToolsData.command-edited(value); }
+            accepted => { ToolsData.command-run(); if ToolsData.command == "" { root.done(); } }
+            escaped => { if ToolsData.command == "" { return false; } ToolsData.command = ""; ToolsData.command-edited(""); root.done(); return true; }
+        }
+        if root.asked : Press { x: 6px; y: 42px; width: parent.width - 12px; height: 36px; border-radius: 12px; enabled: ToolsData.command-verb != ""; over: Theme.ctl-tile-press;
+            label: ToolsData.command-verb + ": " + ToolsData.command-answer; clicked => { ToolsData.command-run(); if ToolsData.command == "" { root.done(); } }
+            Text { x: 10px; width: parent.width - 30px - verb.preferred-width; height: 100%; text: ToolsData.command-answer; overflow: elide; vertical-alignment: center;
+                color: parent.enabled ? Theme.ink : Theme.ink-2; font-family: ToolsData.command-verb == "Copy" ? Theme.num : Theme.font; font-size: 17px; font-weight: 600; }
+            verb := Text { x: parent.width - self.preferred-width - 10px; height: 100%; vertical-alignment: center; font-size: 12px;
+                text: ToolsData.command-verb == "" ? "" : ToolsData.copied == "command" ? "Copied" : ToolsData.command-verb + " · Enter";
+                color: ToolsData.copied == "command" ? Theme.ok : Theme.ink-2; }
+        }
+    }
+}
+
+export struct Word { tool: int, mode: int, name: string }
+
+// The words. The wheel, the arrow keys and a click change the tool; the row moves only when more words follow.
+component Words inherits Rectangle {
+    // What runs has its word in color. Its time is only read out; the owner wants none in the row.
+    pure function live(tool: int, mode: int) -> string {
+        return tool == 2 ? (ToolsData.clock-active && ToolsData.clock-live-mode == mode ? ToolsData.clock-live : "")
+            : tool == 3 ? (ToolsData.awake-active ? (ToolsData.awake-left == "" ? "On" : ToolsData.awake-left) : ToolsData.awake-agents && ToolsData.agents-working ? "On" : "")
+            : tool == 4 && ToolsData.lock-active ? ToolsData.lock-text : "";
+    }
+    in property <[Word]> words;
+    in property <int> current;
+    callback chosen(int);
+    private property <length> middle; // Of the current word in the row.
+    private property <length> rolled;
+    private property <length> offset: row.preferred-width <= root.width ? (root.width - row.preferred-width) / 2 : max(root.width - row.preferred-width, min(0px, root.width / 2 - root.middle));
+    animate offset { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
+    function step(by: int) { root.chosen(max(0, min(root.words.length - 1, root.current + by))); }
+    height: 32px; min-width: 0px; preferred-width: 0px; clip: true; // Hit target.
+    TouchArea {
+        scroll-event(event) => {
+            // One tool per notch of a wheel; a trackpad adds up its small moves.
+            root.rolled += event.delta-y + event.delta-x;
+            if abs(root.rolled) >= 30px { root.step(root.rolled < 0px ? 1 : -1); root.rolled = 0px; }
+            return accept;
+        }
+        // Words out of sight cannot be reached with Tab, so the arrow keys go on from any word.
+        FocusScope { focus-on-tab-navigation: false; focus-on-click: false;
+            key-pressed(event) => { if event.text == Key.RightArrow { root.step(1); return accept; } if event.text == Key.LeftArrow { root.step(-1); return accept; } return reject; }
+        row := HorizontalLayout { x: root.offset; y: 0px; width: self.preferred-width; height: 100%;
+            for word[index] in root.words : Press {
+                private property <string> live: root.live(word.tool, word.mode);
+                private property <bool> on: index == root.current;
+                private property <length> mid: self.x + self.width / 2;
+                function report() { if self.on { root.middle = self.mid; } }
+                changed on => { self.report(); } changed mid => { self.report(); } init => { self.report(); }
+                preferred-width: name.preferred-width + 24px; horizontal-stretch: 0; border-radius: 16px; over: transparent; shrink: 0.94;
+                label: self.live != "" ? word.name + ", " + self.live : word.name; checkable: true; checked: self.on; clicked => { ToolsData.note-write = word.tool == 5; root.chosen(index); }
+                name := Text { width: 100%; height: 100%; text: word.name; horizontal-alignment: center; vertical-alignment: center; font-family: Theme.semibold; font-size: 13px; font-weight: 600;
+                    color: parent.on || parent.live != "" ? Kit.tint(word.tool) : parent.hot ? Theme.ink-2 : Theme.ink-3; animate color { duration: Theme.reduced ? 0ms : 180ms; } }
+            }
+        }
+    }
+    } // The keys.
+    // Words fade out where more follow.
+    if root.offset < -1px : Fade { x: 0px; y: 0px; width: 48px; height: 100%; }
+    if root.offset + row.preferred-width > root.width + 1px : Fade { x: parent.width - 48px; y: 0px; width: 48px; height: 100%; right: true; }
+}
+
+component Gap inherits Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; }
+component Note1 inherits Text { color: Theme.ink-2; font-family: Theme.font; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; min-width: 0px; overflow: elide; }
+
+// ---- Timer, Stopwatch, Focus, Keep awake, Auto-lock: the time, when it ends, a ruler, one button ----
+
+component Time inherits Rectangle {
+    in property <bool> side;
+    in property <int> tool;
+    in property <string> time;
+    in property <string> ends;
+    in property <bool> running;
+    in property <bool> dim;
+    in property <bool> resettable;
+    in property <string> action: root.running ? "Pause" : "Start"; // The button's name.
+    in property <bool> ruler: true;
+    in property <string> set-label;
+    in property <float> value;
+    in property <float> live: -1;
+    in property <bool> fixed;
+    in property <int> major: 5;
+    in property <int> last: 180;
+    in property <int> minutes: 1;
+    callback toggle();
+    callback reset();
+    callback turned(int);
+    height: root.side && root.ruler ? 120px : 68px; min-width: 0px; preferred-width: 0px; // The time and its end; the ruler goes below on a narrow edge.
+    Text { x: 4px; y: root.ends == "" ? 13px : 2px; height: 42px; text: root.time; color: Kit.tint(root.tool); opacity: root.dim ? 0.5 : 1; font-family: Theme.num; font-size: 36px; font-weight: 600; vertical-alignment: center; }
+    if root.ends != "" : Quiet { x: 5px; y: 45px; text: root.ends; font-size: 13px; }
+    if root.ruler : Dial { x: root.side ? 0px : 176px; y: root.side ? 78px : 13px; width: root.side ? parent.width : parent.width - 176px - 112px; plain: true; // Room for the longest time, and for both buttons.
+        label: root.set-label; ink: Kit.tint(root.tool); value: root.value; live: root.live; fixed: root.fixed; opacity: root.fixed ? 0.35 : 1; major: root.major; last: root.last; minutes: root.minutes; turned(step) => { root.turned(step); } }
+    if root.resettable : Round { x: parent.width - 96px; y: 16px; size: 36px; glyph: "reset"; rest: Theme.ctl-tile; label: "Reset"; hint: "Reset"; clicked => { root.reset(); } }
+    Round { x: parent.width - 48px; y: 12px; size: 44px; glyph: root.running ? (root.action == "Pause" ? "pause" : "stop") : "play"; label: root.action; hint: root.action; clicked => { root.toggle(); }
+        ink: root.running || Theme.high-contrast ? Theme.ink : Theme.dark ? black : white; rest: root.running || Theme.high-contrast ? Theme.ctl-tile : Kit.tint(root.tool); over: root.running || Theme.high-contrast ? Theme.ctl-tile-press : Kit.tint(root.tool).brighter(0.15); }
+}
+
+component Clocks inherits VerticalLayout {
+    in property <bool> side;
+    in property <int> mode;
+    private property <bool> busy: ToolsData.clock-running || ToolsData.clock-paused;
+    private property <bool> resting; // The ruler sets the break.
+    private property <int> set: (root.mode == 0 ? ToolsData.timer-minutes : root.resting ? ToolsData.break-minutes : ToolsData.work-minutes).to-float();
+    spacing: 8px;
+    Time { side: root.side; tool: 2; ruler: root.mode != 1; time: root.busy || root.mode == 1 ? ToolsData.clock-text : Kit.clock(root.set);
+        ends: root.mode == 1 ? "" : ToolsData.clock-paused ? "Paused" : (root.mode == 0 ? "Ends " : ToolsData.clock-running && ToolsData.clock-phase != "Focus" ? "Focus at " : "Break at ") + ToolsData.time-after(root.busy ? ToolsData.clock-left : root.set, ToolsData.now);
+        running: ToolsData.clock-running; dim: ToolsData.clock-paused; resettable: root.busy; action: ToolsData.clock-running ? "Pause" : ToolsData.clock-paused ? "Resume" : "Start";
+        set-label: root.mode == 0 ? "Timer minutes" : root.resting ? "Break minutes" : "Focus minutes"; value: root.set; live: root.busy ? ToolsData.clock-left : -1; fixed: root.mode == 2 && root.busy;
+        toggle => { ToolsData.clock-command("toggle"); } reset => { ToolsData.clock-command("reset"); }
+        turned(step) => { if root.mode == 0 { ToolsData.timer-minutes = step; if root.busy { ToolsData.clock-command("set"); } } else if root.resting { ToolsData.break-minutes = step; } else { ToolsData.work-minutes = step; } } }
+    if root.mode == 2 && !root.busy : HorizontalLayout { spacing: 6px;
+        Chip { text: "Focus " + ToolsData.work-minutes + " min"; label: "Set focus time"; checked: !root.resting; clicked => { root.resting = false; } }
+        Chip { text: "Break " + ToolsData.break-minutes + " min"; label: "Set break time"; checked: root.resting; clicked => { root.resting = true; } }
+        Gap { } }
+}
+component Awake inherits VerticalLayout {
+    in property <bool> side;
+    private property <bool> endless: ToolsData.awake-active && ToolsData.awake-left == "";
+    spacing: 8px;
+    Time { side: root.side; tool: 3; time: ToolsData.awake-active ? (root.endless ? "On" : ToolsData.awake-left) : Kit.clock(ToolsData.awake-minutes);
+        ends: root.endless ? "Until you stop it" : "Until " + ToolsData.time-after(ToolsData.awake-active ? ToolsData.awake-dial : ToolsData.awake-minutes, ToolsData.now);
+        running: ToolsData.awake-active; action: ToolsData.awake-active ? "Turn off" : "Start"; set-label: "Keep awake minutes"; minutes: 5; major: 6; last: 144; value: ToolsData.awake-minutes / 5; live: ToolsData.awake-active && !root.endless ? ToolsData.awake-dial / 5 : -1; fixed: root.endless;
+        toggle => { ToolsData.awake-start(ToolsData.awake-active ? 0 : ToolsData.awake-minutes * 60); }
+        turned(step) => { ToolsData.awake-minutes = step * 5; if ToolsData.awake-active { ToolsData.awake-start(step * 300); } } }
+    HorizontalLayout { spacing: 6px;
+        if !root.endless : Chip { text: "Until I stop it"; label: "Keep awake until turned off"; clicked => { ToolsData.awake-start(-1); } }
+        Chip { text: "While agents work"; label: "While an agent is working"; checked: ToolsData.awake-agents; clicked => { ToolsData.awake-agents-set(!ToolsData.awake-agents); } }
+        Gap { } }
+}
+component Lock inherits Time {
+    tool: 4; time: ToolsData.lock-active ? ToolsData.lock-text : Kit.clock(ToolsData.lock-minutes.to-float()); ends: "Locks at " + ToolsData.time-after(ToolsData.lock-active ? ToolsData.lock-dial : ToolsData.lock-minutes.to-float(), ToolsData.now);
+    running: ToolsData.lock-active; action: ToolsData.lock-active ? "Cancel lock" : "Start"; set-label: "Lock after minutes"; value: ToolsData.lock-minutes.to-float(); live: ToolsData.lock-active ? ToolsData.lock-dial : -1;
+    toggle => { ToolsData.lock-start(ToolsData.lock-active); } turned(step) => { ToolsData.lock-minutes = step; if ToolsData.lock-active { ToolsData.lock-start(false); } }
+}
+
+// ---- Clipboard and Shelf ----
+
+component Clip inherits Press {
+    in property <ClipboardRow> item;
+    private property <bool> done: ToolsData.copied == "clip-" + root.item.index;
+    private property <bool> near: root.hot || pin.hot;
+    height: 76px; border-radius: 14px; shrink: 0.97; over: Theme.ctl-tile; label: "Copy " + root.item.label; clicked => { ToolsData.clipboard-copy(root.item.index); } // When, and two lines.
+    when := Text { x: 12px; y: 10px; text: root.done ? "Copied" : root.item.index == 0 ? "On your clipboard" : root.item.time; color: root.done ? Theme.ok : root.item.index == 0 ? Kit.tint(0) : Theme.ink-3; font-family: Theme.font; font-size: 12px; font-weight: 500; }
+    if root.item.has-image : Rectangle { x: 12px; y: 30px; width: min(parent.width - 24px, 72px); height: 38px; border-radius: 6px; clip: true; Image { width: 100%; height: 100%; source: root.item.image; image-fit: cover; } }
+    if !root.item.has-image : Text { x: 12px; y: 28px; width: parent.width - 24px; height: 38px; text: root.item.label; wrap: word-wrap; overflow: elide; color: Theme.ink; font-family: Theme.font; font-size: 14px; }
+    pin := Round { x: when.x + when.preferred-width + 2px; y: 4px; size: 28px; glyph: root.item.pinned ? "pinned" : "pin"; opacity: root.near || root.item.pinned ? 1 : 0;
+        label: root.item.pinned ? "Unpin" : "Pin"; hint: root.item.pinned ? "Unpin" : "Keep when clearing"; checkable: true; checked: root.item.pinned; clicked => { ToolsData.clipboard-pin(root.item.index); } }
+}
+component Clipboard inherits VerticalLayout {
+    in property <bool> side;
+    private property <bool> many: ToolsData.clipboard-total > 3 || ToolsData.clipboard-query != "";
+    private property <bool> finding: find.focused || ToolsData.clipboard-query != "";
+    Timer { interval: 5s; running: ToolsData.visible; triggered => { ToolsData.clipboard-times(); } }
+    Rectangle { height: root.finding ? 48px : 0px; clip: true; animate height { duration: Theme.reduced ? 0ms : 320ms; easing: Kit.settle; } // The field and the gap below it.
+        Rectangle { x: 0px; y: 0px; width: 100%; height: 40px; border-radius: 20px; background: Theme.ctl-tile;
+            TouchArea { mouse-cursor: MouseCursor.text; clicked => { find.take-focus(); } }
+            Glyph { x: 14px; y: 12px; name: "search"; ink: Theme.ink-2; }
+            find := Entry { x: 40px; y: (parent.height - self.height) / 2; width: parent.width - 54px; size: 14px; label: "Search"; placeholder: "Search what you copied"; catches: root.many; text <=> ToolsData.clipboard-query; edited => { ToolsData.clipboard-search(); }
+                escaped => { if ToolsData.clipboard-query == "" { return false; } ToolsData.clipboard-query = ""; ToolsData.clipboard-search(); return true; } } }
+    }
+    if ToolsData.clipboard.length == 0 : Note1 { height: 76px; text: ToolsData.clipboard-total == 0 ? "Copy something and it waits here" : "Nothing matches"; }
+    if ToolsData.clipboard.length > 0 : HorizontalLayout { spacing: 8px;
+        strip := Strip { private property <int> across: root.side ? 2 : 3; private property <length> cell: (self.width - (self.across - 1) * 4px) / self.across;
+            horizontal-stretch: 1; preferred-width: 0px; height: 76px; content: ToolsData.clipboard.length * (self.cell + 4px) + 92px;
+            for entry[index] in ToolsData.clipboard : Clip { x: index * (strip.cell + 4px); y: 0px; width: strip.cell; item: entry; changed focused => { if self.focused { strip.reveal(self.x, self.width); } } }
+            Chip { x: ToolsData.clipboard.length * (strip.cell + 4px) + 8px; y: 22px; width: 76px; text: "Clear"; label: "Clear unpinned"; hint: "Pinned clips stay"; clicked => { ToolsData.clipboard-clear(); } changed focused => { if self.focused { strip.reveal(self.x, self.width); } } }
+        }
+        if root.many : VerticalLayout { alignment: center; Round { glyph: "search"; label: "Search clips"; hint: "Search, or just type"; clicked => { find.take-focus(); } } }
+    }
+}
+
+component FilePicture inherits Rectangle {
+    in property <ShelfRow> file;
+    private property <color> tone: root.file.kind == "PDF" ? #ff453a : root.file.kind == "ZIP" || root.file.kind == "RAR" || root.file.kind == "7Z" ? #ff9f0a : root.file.kind == "DOCX" || root.file.kind == "DOC" ? #2f7bf6 : root.file.kind == "XLSX" || root.file.kind == "CSV" || root.file.kind == "XLS" ? #2fa84f : root.file.kind == "PPTX" || root.file.kind == "PPT" ? #f0643c : #6e6e78;
+    width: 92px; height: 76px;
+    if root.file.has-picture : Rectangle { private property <float> ratio: root.file.picture.width / max(1, root.file.picture.height); width: min(root.width, root.height * self.ratio); height: min(root.height, root.width / self.ratio); border-radius: 8px; clip: true;
+        Image { width: 100%; height: 100%; source: root.file.picture; image-fit: cover; } }
+    if !root.file.has-picture && root.file.folder : Path { width: 80px; height: 64px; viewbox-width: 80; viewbox-height: 64; fill: #4aa8ff; commands: "M8 6h20c3 0 5 1 7 4l3 4h34c4 0 8 3 8 8v30c0 5-4 8-8 8H8c-5 0-8-3-8-8V14c0-5 3-8 8-8z"; }
+    // A page with its type, for files Windows has no picture of.
+    if !root.file.has-picture && !root.file.folder : Rectangle { width: 58px; height: 74px; border-radius: 7px; background: Theme.dark ? #f2f2f5 : white; border-width: Theme.dark ? 0px : Theme.pixel; border-color: Theme.notch-ink-14;
+        for top[index] in [13, 21, 29] : Rectangle { x: 9px; y: top * 1px; width: (index == 2 ? 22 : 40) * 1px; height: 3px; border-radius: 1.5px; background: #c9c9d1; }
+        Rectangle { x: 6px; y: 46px; width: 46px; height: 20px; border-radius: 5px; background: root.tone;
+            Text { width: 100%; height: 100%; text: root.file.kind == "" ? "FILE" : root.file.kind; color: white; font-family: Theme.semibold; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: elide; } }
+    }
+}
+component Shelf inherits VerticalLayout {
+    private property <int> count: ToolsData.shelf-rows.length;
+    if root.count == 0 : VerticalLayout { spacing: 4px; padding-top: 14px; padding-bottom: 14px;
+        Text { text: "Drop files on the notch"; color: Theme.ink; font-family: Theme.semibold; font-size: 15px; font-weight: 600; horizontal-alignment: center; }
+        Quiet { text: "They stay here until you remove them"; font-size: 13px; horizontal-alignment: center; } }
+    if root.count > 0 : strip := Strip { content: root.count * 108px; height: 106px;
+        for file[index] in ToolsData.shelf-rows : Press { private property <bool> near: self.hot || remove.hot || reveal.hot;
+            x: index * 108px; y: 0px; width: 104px; height: 106px; border-radius: 14px; shrink: 0.96; draggable: true; over: Theme.ctl-tile; label: "Open " + file.name; hint: file.name;
+            clicked => { ToolsData.shelf-action(index, "open"); } dragged => { ToolsData.shelf-action(index, "drag"); } changed focused => { if self.focused { strip.reveal(self.x, self.width); } }
+            FilePicture { x: 6px; y: 6px; file: file; opacity: file.detail == "Missing" ? 0.4 : 1; }
+            Text { x: 6px; y: 85px; width: parent.width - 12px; height: 18px; text: file.detail == "Missing" ? "Missing" : file.name; color: file.detail == "Missing" ? Theme.warn : Theme.ink-2; font-family: Theme.font; font-size: 12px; font-weight: 500; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+            reveal := Round { x: 2px; y: 2px; size: 28px; glyph: "folder"; rest: Theme.notch-bg.with-alpha(0.8); opacity: parent.near ? 1 : 0; label: "Reveal"; hint: "Show in folder"; clicked => { ToolsData.shelf-action(index, "reveal"); } }
+            remove := Round { x: parent.width - 30px; y: 2px; size: 28px; glyph: "close"; rest: Theme.notch-bg.with-alpha(0.8); opacity: parent.near ? 1 : 0; label: "Remove"; hint: "Remove from shelf"; clicked => { ToolsData.shelf-action(index, "remove"); } }
+        }
+    }
+}
+
+// ---- Calculator and Converter: digits come from the keyboard, so only the signs have keys ----
+
+component Sum inherits Rectangle {
+    in property <TextHorizontalAlignment> align;
+    height: 78px; min-width: 0px; preferred-width: 0px; // What was typed, and its answer.
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus-end(); } }
+    input := Entry { x: 4px; y: 0px; width: parent.width - 8px; size: 34px; weight: 500; numeric: true; align: root.align; label: "Expression or conversion"; placeholder: "0"; catches: true; text <=> ToolsData.expression;
+        edited(value) => { ToolsData.calculate(value); } accepted => { ToolsData.calculator-key("="); } }
+    Text { x: 4px; y: 46px; width: parent.width - (root.align == TextHorizontalAlignment.left ? 48px : 8px); // Copy stands at the end.
+        height: 28px; text: ToolsData.calculation-error ? ToolsData.result : ToolsData.result == "" || ToolsData.result == ToolsData.expression ? "" : "= " + ToolsData.result; horizontal-alignment: root.align; vertical-alignment: center; overflow: elide;
+        color: ToolsData.calculation-error ? Theme.warn : Kit.tint(1); font-family: ToolsData.calculation-error ? Theme.font : Theme.num; font-size: ToolsData.calculation-error ? 14px : 22px; font-weight: 600; }
+}
+component Copy inherits Round {
+    in property <string> mark;
+    in property <string> what;
+    glyph: ToolsData.copied == root.mark ? "check" : "copy"; hint: ToolsData.copied == root.mark ? "Copied" : root.label; clicked => { ToolsData.copy-text(root.mark, root.what); }
+}
+component Keys inherits Rectangle {
+    private property <length> wide: (root.width - 3 * 6px) / 4;
+    height: 2 * 36px + 6px;
+    for key[index] in ["÷", "×", "−", "+", "C", "(", ")", "="] :
+        PadKey { x: mod(index, 4) * (root.wide + 6px); y: floor(index / 4) * 42px; width: root.wide; height: 36px; text: key; tone: index < 4 || index == 7 ? 2 : 1; ink: Kit.tint(1);
+            label: key == "C" ? "Clear" : key == "÷" ? "Divide" : key == "×" ? "Multiply" : key == "−" ? "Subtract" : key == "+" ? "Add" : key == "=" ? "Equals" : key; clicked => { ToolsData.calculator-key(key); } }
+}
+component Calculator inherits Rectangle {
+    in property <bool> side;
+    height: root.side ? 78px + 8px + 78px : 78px; min-width: 0px; preferred-width: 0px; // The sum is as tall as the keys.
+    Sum { x: 0px; y: 0px; width: root.side ? parent.width : parent.width - 280px; align: root.side ? TextHorizontalAlignment.right : TextHorizontalAlignment.left; }
+    Copy { x: root.side ? 0px : parent.width - 280px - self.width; y: 44px; mark: "result"; what: ToolsData.result; label: "Copy result"; enabled: ToolsData.result != "" && !ToolsData.calculation-error; opacity: self.enabled ? 1 : 0; }
+    Keys { x: root.side ? 0px : parent.width - 264px; y: root.side ? 86px : 0px; width: root.side ? parent.width : 264px; }
+}
+
+// Long numbers get smaller, so all of it stays in view.
+component Amount inherits Rectangle {
+    probe := Text { visible: false; text: ToolsData.convert-value == "" ? "0" : ToolsData.convert-value; font-family: Theme.num; font-size: 28px; font-weight: 600; }
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus-end(); } }
+    input := Entry { x: 0px; y: (parent.height - self.height) / 2; width: parent.width; numeric: true; weight: 600; align: TextHorizontalAlignment.right; label: "Value to convert"; placeholder: "0";
+        size: max(12px, min(28px, 27px * (root.width / max(1px, probe.preferred-width)))); catches: ToolsData.typed-number; fresh: true; text <=> ToolsData.convert-value;
+        edited(value) => { ToolsData.convert-value = ToolsData.number-text(value); } }
+}
+component Fit inherits Rectangle {
+    in property <string> text;
+    in property <color> ink;
+    probe := Text { visible: false; text: root.text; font-family: Theme.num; font-size: 28px; font-weight: 600; }
+    Text { x: 0px; width: 100%; height: 100%; text: root.text; horizontal-alignment: right; vertical-alignment: center; overflow: elide; color: root.ink; font-family: Theme.num; font-weight: 600;
+        font-size: max(12px, min(28px, 27px * (root.width / max(1px, probe.preferred-width)))); }
+}
+component Converter inherits VerticalLayout {
+    in property <bool> side;
+    private property <[string]> units: ToolsData.convert-kind == 0 ? ["mm", "cm", "m", "km", "in", "ft", "yd", "mi"] : ToolsData.convert-kind == 1 ? ["mg", "g", "kg", "oz", "lb"] : ToolsData.convert-kind == 2 ? ["C", "F", "K"]
+        : ToolsData.convert-kind == 3 ? ["B", "KB", "MB", "GB", "TB"] : ["ms", "s", "min", "h", "d", "wk"];
+    private property <[string]> shown: ToolsData.convert-kind == 2 ? ["°C", "°F", "K"] : ToolsData.convert-kind == 4 ? ["ms", "sec", "min", "hours", "days", "weeks"] : root.units;
+    private property <string> answer: ToolsData.convert(ToolsData.convert-value, root.units[ToolsData.convert-from], root.units[ToolsData.convert-to]);
+    function kind(index: int) { ToolsData.convert-kind = index; ToolsData.convert-from = [1, 2, 0, 3, 2][index]; ToolsData.convert-to = [4, 4, 1, 2, 3][index]; }
+    function flip() { ToolsData.convert-held = ToolsData.convert-from; ToolsData.convert-from = ToolsData.convert-to; ToolsData.convert-to = ToolsData.convert-held; }
+    spacing: 12px;
+    Switcher { names: ["Length", "Weight", "Temp", "Data", "Time"]; preferred-width: 0px; current: ToolsData.convert-kind; chosen(index) => { root.kind(index); } }
+    HorizontalLayout { spacing: 8px;
+        Rectangle { min-width: 72px; preferred-width: 104px; horizontal-stretch: 1; height: 152px;
+            Amount { width: 100%; height: 100%; } }
+        Wheel { label: "From unit"; names: root.shown; current: ToolsData.convert-from; ink: Kit.tint(9); chosen(index) => { ToolsData.convert-from = index; } }
+        VerticalLayout { alignment: center; Round { glyph: "swap"; rest: Theme.ctl-tile; label: "Swap units"; hint: "Swap"; clicked => { root.flip(); } } }
+        Press { min-width: 72px; preferred-width: 104px; horizontal-stretch: 1; height: 152px; border-radius: 12px; over: transparent; label: "Copy " + root.answer; hint: "Copy"; clicked => { ToolsData.copy-text("convert", root.answer); }
+            Fit { width: 100%; height: 100%; text: ToolsData.copied == "convert" ? "Copied" : root.answer; ink: ToolsData.copied == "convert" ? Theme.ok : Kit.tint(9); } }
+        Wheel { label: "To unit"; names: root.shown; current: ToolsData.convert-to; ink: Kit.tint(9); chosen(index) => { ToolsData.convert-to = index; } }
+    }
+}
+
+// ---- Note, Colors, System ----
+
+component Note inherits HorizontalLayout {
+    callback stepped(int);
+    private property <bool> ready; // The caret is in the note.
+    private property <bool> writing; // Until then, left and right go on to the next tool.
+    // The caret shows before the first letter. A click on "Note" also brings the keyboard from another app;
+    // coming here any other way waits until Nubi has it.
+    // Again until it works: a field cannot take focus while the notch still grows around it.
+    Timer { interval: 40ms; running: ToolsData.visible && !root.ready; triggered => {
+        if ToolsData.note-write || ToolsData.has-keyboard() {
+            root.writing = ToolsData.note-write;
+            page.focus-end();
+            if page.focused { root.ready = true; ToolsData.note-write = false; }
+        } } }
+    property <bool> visible-now: ToolsData.visible;
+    changed visible-now => { root.ready = false; }
+    spacing: 8px;
+    Rectangle { height: max(76px, page.height + 8px); horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; // Room to click and write three lines.
+        TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.writing = true; ToolsData.editing = true; page.focus-end(); } }
+        page := Entry { x: 4px; y: 4px; width: parent.width - 8px; size: 16px; multiline: true; label: "Note"; placeholder: "What's on your mind?"; catches: true; text <=> ToolsData.note-text;
+            holds: root.writing; stepped(by) => { if root.writing { return false; } root.stepped(by); return true; }
+            edited(value) => { root.writing = true; ToolsData.note-edit(value); } }
+    }
+    // Without the zero, this empty column takes the note's width and hides its caret until the first letter.
+    VerticalLayout { alignment: start; spacing: 6px; horizontal-stretch: 0;
+        if ToolsData.note-text != "" : Copy { mark: "note"; what: ToolsData.note-text; label: "Copy note"; }
+        if ToolsData.note-status != "Saved" && ToolsData.note-status != "Saving…" && ToolsData.note-status != "" : Round { glyph: "reset"; ink: Theme.warn; label: "Save again"; hint: ToolsData.note-status; clicked => { ToolsData.note-save(); } } }
+}
+
+component Recent inherits HorizontalLayout {
+    alignment: start; spacing: 2px;
+    in property <int> most: 8;
+    for color[index] in ToolsData.colors : Press { visible: index < root.most; width: index < root.most ? 26px : 0px; height: 32px; border-radius: 13px; shrink: 0.85; label: color.hex; hint: color.hex; checkable: true; checked: ToolsData.color-hex == color.hex; over: transparent; clicked => { ToolsData.color-select(index); }
+            Rectangle { x: 2px; y: 5px; width: 22px; height: 22px; border-radius: 11px; background: color.swatch; border-width: ToolsData.color-hex == color.hex ? 2px : Theme.pixel; border-color: ToolsData.color-hex == color.hex ? Theme.ink : Theme.notch-ink-14; } }
+}
+component ColorView inherits VerticalLayout {
+    in property <bool> side;
+    spacing: 8px;
+    private property <color> on-swatch: 0.299 * ToolsData.color-swatch.red + 0.587 * ToolsData.color-swatch.green + 0.114 * ToolsData.color-swatch.blue > 150 ? black : white;
+    HorizontalLayout { spacing: 16px;
+    Press { width: 76px; height: 76px; border-radius: 38px; shrink: 0.94; rest: ToolsData.has-color ? ToolsData.color-swatch : Theme.ctl-tile; over: ToolsData.has-color ? ToolsData.color-swatch.brighter(0.1) : Theme.ctl-tile-press; enabled: !ToolsData.picking; // The color itself, large enough to judge.
+        label: "Pick a pixel"; hint: "Pick a color from the screen"; clicked => { ToolsData.pick-color(); }
+        Glyph { x: 27px; y: 27px; width: 22px; height: 22px; name: "dropper"; ink: ToolsData.has-color ? root.on-swatch : Theme.ink; } }
+    VerticalLayout { alignment: center; horizontal-stretch: 1; min-width: 0px;
+        if !ToolsData.has-color || ToolsData.picking : Text { text: ToolsData.picking ? "Click a color" : "Pick any color on the screen"; color: Theme.ink; font-family: Theme.semibold; font-size: 15px; font-weight: 600; overflow: elide; }
+        if ToolsData.picking : Quiet { text: "Esc cancels"; font-size: 13px; }
+        if ToolsData.has-color && !ToolsData.picking : HorizontalLayout { alignment: start;
+            Press { height: 40px; width: hex.preferred-width + 20px; border-radius: 12px; over: Theme.ctl-tile; label: "Copy " + ToolsData.color-hex; hint: "Copy"; clicked => { ToolsData.color-copy(0); }
+                hex := Text { x: 10px; height: 100%; text: ToolsData.copied == "color-0" ? "Copied" : ToolsData.color-hex; color: ToolsData.copied == "color-0" ? Theme.ok : Theme.ink; font-family: Theme.num; font-size: 26px; font-weight: 600; vertical-alignment: center; } } }
+        if ToolsData.has-color && !ToolsData.picking : HorizontalLayout { alignment: start;
+            for code[index] in [ToolsData.color-rgb, ToolsData.color-hsl] : Press { private property <bool> done: ToolsData.copied == "color-" + (index + 1);
+                height: 28px; width: words.preferred-width + 20px; border-radius: 10px; over: Theme.ctl-tile; label: "Copy " + code; hint: "Copy"; clicked => { ToolsData.color-copy(index + 1); }
+                words := Text { x: 10px; height: 100%; text: parent.done ? "Copied" : code; color: parent.done ? Theme.ok : Theme.ink-2; font-family: Theme.num; font-size: 13px; vertical-alignment: center; } } }
+    }
+    if !root.side && ToolsData.colors.length > 1 : VerticalLayout { horizontal-stretch: 0; alignment: center; Recent { most: 5; } } // As many as fit beside the codes.
+    }
+    if root.side && ToolsData.colors.length > 1 : Recent { }
+}
+
+component Stat inherits Rectangle {
+    in property <MonitorRow> about;
+    in property <int> index;
+    in property <[float]> history;
+    private property <color> ink: root.index == 0 ? Kit.tint(3) : root.index == 1 ? Kit.tint(7) : root.index == 2 ? Kit.tint(8) : root.about.percent >= 90 ? Theme.warn : Theme.ink-2;
+    height: 96px;
+    Text { x: 4px; y: 2px; text: root.index > 2 ? "Disk " + root.about.label : root.about.label; color: root.ink; font-family: Theme.semibold; font-size: 13px; font-weight: 600; }
+    if root.index == 2 : Text { x: 4px; y: 22px; width: parent.width - 4px; text: root.about.value; color: Theme.ink; font-family: Theme.num; font-size: 14px; font-weight: 600; }
+    if root.index != 2 : Text { x: 4px; y: 17px; text: root.about.percent < 0 ? "–" : root.index < 2 ? round(root.about.percent) + "%" : root.about.percent < 0 ? "–" : root.about.value; color: Theme.ink; font-family: Theme.num; font-size: 26px; font-weight: 600; }
+    Quiet { x: 4px; y: 49px; width: parent.width - 4px; text: root.about.note; overflow: elide; }
+    // One bar per second, newest on the right.
+    if root.index < 2 : Rectangle { x: 4px; y: 70px; width: parent.width - 4px; height: 24px;
+        for level[place] in root.history : Rectangle { x: place * 4.5px; y: parent.height - self.height; width: 3px; height: max(3px, 24px * level / 100); border-radius: 1.5px; background: root.ink; opacity: 0.35 + 0.65 * (place + 1) / root.history.length; } }
+    // Space left is the question; the color warns only when it is nearly gone.
+    if root.index > 2 : Rectangle { x: 4px; y: 86px; width: parent.width - 12px; height: 6px; border-radius: 3px; background: Theme.track;
+        Rectangle { x: 0px; width: parent.width * clamp(root.about.percent, 0, 100) / 100; height: 100%; border-radius: 3px; background: root.ink; } }
+}
+component Monitor inherits VerticalLayout {
+    in property <bool> side;
+    private property <int> across: root.side ? 2 : 4;
+    private property <int> count: ToolsData.monitor-rows.length;
+    if root.count < 3 : Note1 { height: 96px; text: "Reading…"; }
+    if root.count >= 3 : grid := Rectangle { height: ceil(root.count / root.across) * 108px - 12px; // Everything in sight, nothing to scroll.
+        for reading[index] in ToolsData.monitor-rows : Stat { x: mod(index, root.across) * (grid.width + 12px) / root.across; y: floor(index / root.across) * 108px; width: (grid.width + 12px) / root.across - 12px; about: reading; index: index; history: index == 0 ? ToolsData.cpu-history : ToolsData.memory-history; } }
+}
+
+export component ToolsPane inherits Rectangle {
+    in property <bool> side;
+    in property <bool> up; // The notch hangs from the bottom edge and grows upward.
+    private property <int> tool: ToolsData.selected;
+    private property <length> from; // Where the next view comes from.
+    private property <int> current: root.tool == 2 ? 2 + ToolsData.clock-mode : [0, 6, 2, 9, 10, 5, 8, 11, 1, 7][root.tool];
+    // Fixed, so a running clock does not rebuild the row: that would drop the keyboard focus and a half-done click every second.
+    private property <[Word]> words: [
+        { tool: 0, mode: 0, name: "Clipboard" }, { tool: 8, mode: 0, name: "Shelf" }, { tool: 2, mode: 0, name: "Timer" }, { tool: 2, mode: 1, name: "Stopwatch" }, { tool: 2, mode: 2, name: "Focus" },
+        { tool: 5, mode: 0, name: "Note" }, { tool: 1, mode: 0, name: "Calculator" }, { tool: 9, mode: 0, name: "Converter" }, { tool: 6, mode: 0, name: "Colors" },
+        { tool: 3, mode: 0, name: "Keep awake" }, { tool: 4, mode: 0, name: "Auto-lock" }, { tool: 7, mode: 0, name: "System" }];
+    function go(index: int) {
+        if index == root.current { return; }
+        root.from = index > root.current ? 28px : -28px;
+        if root.words[index].tool == 2 { ToolsData.clock-mode = root.words[index].mode; }
+        if root.words[index].tool == root.tool { root.arrived(); } else { ToolsData.selected = root.words[index].tool; }
+    }
+    function arrived() {
+        ToolsData.error = ""; ToolsData.typed = ""; Kit.tip = "";
+        // The old view's field is gone without a focus change, so release its hold on the notch.
+        ToolsData.editing = false;
+        // Keys keep working after the pressed button disappears.
+        if ToolsData.visible { anchor.focus(); }
+        ToolsData.visibility-changed();
+    }
+    Timer { interval: 10s; running: ToolsData.visible && root.tool >= 2 && root.tool <= 4; triggered => { ToolsData.now += 1; } }
+    changed tool => { root.arrived(); }
+    out property <length> content-height: body.preferred-height;
+    // One width for every tool, so the words do not jump when the tool changes.
+    out property <length> content-width: root.side ? 348px : 560px;
+    // At the top: the middle of a taller tool is outside the notch until it has grown, and nothing hidden can take focus.
+    anchor := FocusScope { x: 1px; y: 1px; width: 0px; height: 0px; focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow { root.go(min(root.words.length - 1, root.current + 1)); return accept; }
+            if event.text == Key.LeftArrow { root.go(max(0, root.current - 1)); return accept; }
+            return reject;
+        } }
+    // The words stand on the side that never moves: next to the icons, or at the bottom of a notch that grows upward.
+    // Below the tool they would jump from under the pointer whenever the next tool has another height.
+    body := VerticalLayout { padding-top: root.up ? Theme.space : 2px; padding-bottom: root.up ? 0px : Theme.space; spacing: 0px; alignment: start;
+        if !root.up : Words { words: root.words; current: root.current; chosen(index) => { root.go(index); } }
+        if !root.up : Rectangle { height: 8px; }
+        if ToolsData.error != "" : Text { text: ToolsData.error; color: Theme.notch-bad; font-family: Theme.font; font-size: 12px; wrap: word-wrap; preferred-width: 0px; }
+        CommandLine { catches: root.tool != 1 && root.tool != 5 && !(root.tool == 9 && ToolsData.typed-number) && !(root.tool == 0 && (ToolsData.clipboard-total > 3 || ToolsData.clipboard-query != "")); done => { anchor.focus(); } }
+        if root.tool == 0 : Glide { from: root.from; Clipboard { side: root.side; } }
+        if root.tool == 1 : Glide { from: root.from; Calculator { side: root.side; } }
+        if root.tool == 2 && ToolsData.clock-mode == 0 : Glide { from: root.from; Clocks { mode: 0; side: root.side; } }
+        if root.tool == 2 && ToolsData.clock-mode == 1 : Glide { from: root.from; Clocks { mode: 1; side: root.side; } }
+        if root.tool == 2 && ToolsData.clock-mode == 2 : Glide { from: root.from; Clocks { mode: 2; side: root.side; } }
+        if root.tool == 3 : Glide { from: root.from; Awake { side: root.side; } }
+        if root.tool == 4 : Glide { from: root.from; Lock { side: root.side; } }
+        if root.tool == 5 : Glide { from: root.from; Note { stepped(by) => { root.go(max(0, min(root.words.length - 1, root.current + by))); } } }
+        if root.tool == 6 : Glide { from: root.from; ColorView { side: root.side; } }
+        if root.tool == 7 : Glide { from: root.from; Monitor { side: root.side; } }
+        if root.tool == 8 : Glide { from: root.from; Shelf { } }
+        if root.tool == 9 : Glide { from: root.from; Converter { side: root.side; } }
+        if root.up : Rectangle { height: 10px; }
+        if root.up : Words { words: root.words; current: root.current; chosen(index) => { root.go(index); } }
+    }
+    // Under its button, or above it where the pane ends.
+    Hint {
+        private property <length> button-y: Kit.tip-y - root.absolute-position.y;
+        x: max(0px, min(Kit.tip-x - root.absolute-position.x, root.width - self.width));
+        y: self.button-y + Kit.tip-height + self.height <= root.height ? self.button-y + Kit.tip-height : self.button-y - self.height;
+        text: Kit.tip; active: Kit.tip != "";
+    }
+}

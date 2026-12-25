@@ -3,6 +3,11 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // Talks to the development copy, to try it with a real session.
+    #[cfg(debug_assertions)]
+    if args.iter().any(|arg| arg == "--dev") {
+        nubi_core::isolation::enable_development();
+    }
     let code = match args.get(1).map(String::as_str) {
         Some("--hook") => {
             nubi_core::hook_client::run(args.get(2).map(String::as_str).unwrap_or("claude"))

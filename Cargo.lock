@@ -2856,6 +2856,8 @@ dependencies = [
  "chrono",
  "dirs",
  "global-hotkey",
+ "i-slint-core",
+ "i-slint-renderer-software",
  "image",
  "minisign-verify",
  "nubi-core",
@@ -2872,6 +2874,7 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-link",
+ "windows-numerics",
  "windows-sys 0.59.0",
 ]
 

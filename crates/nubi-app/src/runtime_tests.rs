@@ -107,12 +107,10 @@ fn update_card() -> NotchWindow {
     let ui = NotchWindow::new().unwrap();
     ui.global::<Theme>().set_reduced(true);
     ui.set_ready(true);
-    ui.set_opened(true);
-    ui.set_view_mode(3);
-    ui.set_tab(0);
-    ui.set_along(620.);
-    ui.set_depth(320.);
-    ui.set_open_height(320.);
+    // Under the closed notch, with room to spare.
+    ui.set_view_mode(2);
+    ui.set_along(480.);
+    ui.set_depth(120.);
     ui.global::<crate::NotchData>()
         .set_update(crate::NotchUpdate {
             id: "1".into(),
@@ -163,7 +161,7 @@ fn notch_update_keyboard_actions_pause_and_disabled_phases() {
         "appearance does not focus card"
     );
     window.dispatch_event(WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(100., 80.),
+        position: slint::LogicalPosition::new(300., 24.),
     });
     assert!(ui.get_update_card_held(), "hover anywhere on card pauses");
     window.dispatch_event(WindowEvent::PointerExited);
@@ -232,57 +230,27 @@ fn notch_update_keyboard_actions_pause_and_disabled_phases() {
 }
 
 #[test]
-fn notch_update_follows_prompts_and_requires_visible_card() {
+fn notch_update_requires_a_visible_card() {
     let window = platform();
     let ui = update_card();
-    ui.global::<crate::NotchData>().set_requests(
-        Rc::new(VecModel::from(vec![
-            crate::NotchRequest {
-                id: "42".into(),
-                title: "Permission".into(),
-                height: 320.,
-                ..Default::default()
-            },
-            crate::NotchRequest {
-                id: "43".into(),
-                title: "Question".into(),
-                question: true,
-                prompt: "Choose an option with a long explanation. ".repeat(60).into(),
-                ..Default::default()
-            },
-        ]))
-        .into(),
-    );
     ui.show().unwrap();
     draw(&window, 720, 360);
-    assert!(ui.get_requests_content_height() > 500.);
-    assert!(
-        !ui.get_update_card_shown(),
-        "permission/question prompts precede update"
-    );
-    let position = slint::LogicalPosition::new(360., 180.);
-    window.dispatch_event(WindowEvent::PointerMoved { position });
-    window.dispatch_event(WindowEvent::PointerScrolled {
-        position,
-        delta_x: 0.,
-        delta_y: -1000.,
-    });
+    assert!(ui.get_update_card_shown());
+    ui.set_alert_active(true);
     draw(&window, 720, 360);
-    assert!(
-        ui.get_update_card_shown(),
-        "scroll reveals update below prompts"
-    );
-    ui.set_tab(1);
+    assert!(!ui.get_update_card_visible(), "an alert goes before the update");
+    ui.set_alert_active(false);
+    ui.set_view_mode(3);
     draw(&window, 720, 360);
-    assert!(!ui.get_update_card_shown());
-    ui.set_tab(0);
+    assert!(!ui.get_update_card_visible(), "the open notch hides the offer");
+    ui.set_view_mode(2);
     ui.set_content_opacity(0.5);
     assert!(
         !ui.get_update_card_shown(),
         "opening animation must finish before acknowledgment"
     );
     ui.set_content_opacity(1.);
-    ui.set_depth(44.);
+    ui.set_depth(30.);
     assert!(
         !ui.get_update_card_shown(),
         "collapsed shape must not acknowledge hidden card"
@@ -300,8 +268,8 @@ fn notch_update_acknowledgment_hold_and_dismiss_use_live_updater() {
     notch.borrow_mut().update_notice(&ui);
     assert_eq!(
         notch.borrow_mut().view(&ui).0,
-        3,
-        "offer opens request pane"
+        2,
+        "the offer hangs under the closed notch"
     );
     assert_eq!(
         updater::get_update_notice(host.clone()).unwrap().expires_ms,
@@ -320,9 +288,9 @@ fn notch_update_acknowledgment_hold_and_dismiss_use_live_updater() {
     draw(&window, 720, 360);
     assert!(
         ui.get_update_card_shown(),
-        "height={}, content={}",
-        ui.get_open_height(),
-        ui.get_requests_content_height()
+        "height={}, width={}",
+        ui.get_update_height(),
+        ui.get_update_width()
     );
     notch.borrow_mut().update_notice(&ui);
     assert_eq!(
@@ -336,7 +304,7 @@ fn notch_update_acknowledgment_hold_and_dismiss_use_live_updater() {
     let notice = updater::get_update_notice(host.clone()).unwrap();
     let remaining = notice.expires_ms.saturating_sub(nubi_core::state::now_ms());
     assert!((9_900..=10_000).contains(&remaining));
-    ui.set_depth(90.);
+    ui.set_depth(40.);
     assert!(
         ui.get_update_card_visible(),
         "opening shape still shows part of card"
@@ -350,27 +318,27 @@ fn notch_update_acknowledgment_hold_and_dismiss_use_live_updater() {
         !updater::get_update_notice(host.clone()).unwrap().held,
         "animation settling must not hold an already acknowledged visible card"
     );
-    ui.set_depth(44.);
+    ui.set_depth(10.);
     notch.borrow_mut().update_notice(&ui);
     assert!(
         updater::get_update_notice(host.clone()).unwrap().held,
         "actually clipped card pauses"
     );
-    ui.set_depth(320.);
+    ui.set_depth(120.);
     window.dispatch_event(WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(100., 80.),
+        position: slint::LogicalPosition::new(300., 24.),
     });
     notch.borrow_mut().update_notice(&ui);
     assert!(updater::get_update_notice(host.clone()).unwrap().held);
     window.dispatch_event(WindowEvent::PointerExited);
-    ui.set_tab(1);
+    ui.set_view_mode(3);
     draw(&window, 720, 360);
     notch.borrow_mut().update_notice(&ui);
     assert!(
         updater::get_update_notice(host.clone()).unwrap().held,
         "hidden card pauses after acknowledgment"
     );
-    ui.set_tab(0);
+    ui.set_view_mode(2);
     // The countdown row appears after acknowledgment; run the live sizing pass.
     notch.borrow_mut().view(&ui);
     draw(&window, 720, 360);
@@ -397,8 +365,8 @@ fn notch_update_acknowledgment_hold_and_dismiss_use_live_updater() {
 #[test]
 fn notch_update_card_renders_light_dark_at_1x_and_125x() {
     let window = platform();
-    let folder = std::env::temp_dir()
-        .join("nubi-native-20261120-update-row")
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/native/update-row")
         .join("renders");
     std::fs::create_dir_all(&folder).unwrap();
     for dark in [false, true] {
@@ -424,11 +392,18 @@ fn notch_update_card_renders_light_dark_at_1x_and_125x() {
                 ("error", "error", "Update failed: the download could not complete. Check your connection and retry."),
             ] {
                 phase(&ui, state, message);
-                let (view, target) = notch.borrow_mut().view(&ui);
-                motion.target(view, target, true);
-                motion.draw(&ui);
-                assert_eq!(ui.get_requests_content_height(), 64.);
-                assert_eq!(ui.get_open_height(), 132.);
+                let mut view = 0;
+                // The second pass knows the buttons that came or went.
+                for _ in 0..2 {
+                    let target;
+                    (view, target) = notch.borrow_mut().view(&ui);
+                    motion.target(view, target, true);
+                    motion.draw(&ui);
+                    draw(&window, (720. * scale) as u32, (360. * scale) as u32);
+                }
+                assert_eq!(view, 2);
+                // 40px of words and 12px over and under; only an error may take a second line.
+                assert!(if state == "error" { (64. ..96.).contains(&ui.get_update_height()) } else { ui.get_update_height() == 64. }, "{name}: {}", ui.get_update_height());
                 save(&window, &folder, &format!("notch-update-{name}"), dark, percent, 720, 360);
                 assert!(ui.get_update_card_shown(), "complete {name} card fits at {percent}%");
             }
@@ -473,8 +448,10 @@ fn update_mouse_actions_use_live_card_geometry_without_notice_watchers() {
                         draw(&window, (720. * scale) as u32, (360. * scale) as u32);
                     }
                 };
-                let click = |x, y| {
-                    let position = slint::LogicalPosition::new(x, y);
+                let click = |label: &str| {
+                    let (at, width, height) = crate::ui_test::tab_to(&ui, label);
+                    ui.invoke_focus_requests();
+                    let (x, y) = (at.x + width / 2., at.y + height / 2.);
                     let shape = crate::shape::Shape([
                         f64::from(ui.get_along()),
                         f64::from(ui.get_depth()),
@@ -488,32 +465,12 @@ fn update_mouse_actions_use_live_card_geometry_without_notice_watchers() {
                         height: 360.,
                     };
                     assert!(scene.contains(shape, f64::from(x), f64::from(y)),
-                        "native hit test contains button: automatic={automatic}, edge={edge}, scale={scale}");
-                    window.dispatch_event(WindowEvent::PointerMoved { position });
-                    window.dispatch_event(WindowEvent::PointerPressed {
-                        position,
-                        button: slint::platform::PointerEventButton::Left,
-                    });
-                    window.dispatch_event(WindowEvent::PointerReleased {
-                        position,
-                        button: slint::platform::PointerEventButton::Left,
-                    });
+                        "native hit test contains {label}: automatic={automatic}, edge={edge}, scale={scale}");
+                    crate::ui_test::click(&ui, slint::LogicalPosition::new(x, y));
                 };
                 settle();
                 assert!(ui.get_update_card_shown());
-                let left = match edge {
-                    2 => 0.,
-                    3 => 720. - ui.get_depth(),
-                    _ => (720. - ui.get_along()) / 2.,
-                };
-                let top = match edge {
-                    0 => 0.,
-                    1 => 360. - ui.get_depth(),
-                    _ => (360. - ui.get_along()) / 2. + ui.get_expansion_offset(),
-                };
-                let card_right = left + ui.get_open_width() - 12.;
-                let button_y = top + 52. + 18. + 14.;
-                click(card_right - 118., button_y);
+                click(if automatic { "Install now" } else { "Update now" });
                 runtime.block_on(async { tokio::task::yield_now().await });
                 settle();
                 assert_eq!(ui.global::<crate::NotchData>().get_update().phase, "error");
@@ -525,7 +482,7 @@ fn update_mouse_actions_use_live_card_geometry_without_notice_watchers() {
                     ui.global::<crate::NotchData>().get_update().message,
                     "Update failed: Updates only work in release builds"
                 );
-                click(card_right - 38., button_y);
+                click("Later");
                 settle();
                 assert!(updater::get_update_notice(host).is_none());
                 assert!(ui.global::<crate::NotchData>().get_update().id.is_empty());
@@ -547,7 +504,7 @@ fn unhovered_update_stays_visible_and_unheld_at_its_live_height() {
     for frame in 0..12 {
         notch.borrow_mut().update_notice(&ui);
         let (view, target) = notch.borrow_mut().view(&ui);
-        assert_eq!(view, 3, "unhovered update keeps the pane open");
+        assert_eq!(view, 2, "an unhovered update stays under the notch");
         motion.target(view, target, true);
         motion.draw(&ui);
         draw(&window, 720, 360);
@@ -579,21 +536,21 @@ fn ready_card_actions_and_optional_rows_use_compact_layout() {
     data.on_update_dismiss(move |_| count.set(count.get() + 1));
     ui.show().unwrap();
     draw(&window, 720, 360);
-    let available_height = ui.get_requests_content_height();
+    let available_height = ui.get_update_height();
     phase(&ui, "ready", "");
     draw(&window, 720, 360);
-    let ready_height = ui.get_requests_content_height();
+    let ready_height = ui.get_update_height();
     assert!(
         (available_height - ready_height).abs() < 0.01,
         "countdown metadata does not move controls or change card height"
     );
-    assert_eq!(ready_height, 64., "tight shared permission/update row");
+    assert_eq!(ready_height, 64., "one row and its insets");
     window.dispatch_event(WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(100., 80.),
+        position: slint::LogicalPosition::new(300., 24.),
     });
     draw(&window, 720, 360);
     assert_eq!(
-        ui.get_requests_content_height(),
+        ui.get_update_height(),
         ready_height,
         "hover does not create countdown"
     );
@@ -615,11 +572,11 @@ fn ready_card_actions_and_optional_rows_use_compact_layout() {
     assert_eq!(dismissed.get(), 1, "ready card exposes Later");
     phase(&ui, "downloading", "");
     draw(&window, 720, 360);
-    let progress_height = ui.get_requests_content_height();
+    let progress_height = ui.get_update_height();
     phase(&ui, "downloading", "Downloading…");
     draw(&window, 720, 360);
     assert!(
-        (ui.get_requests_content_height() - progress_height).abs() < 5.,
+        (ui.get_update_height() - progress_height).abs() < 5.,
         "message replaces phase label"
     );
     ui.hide().unwrap();
@@ -628,8 +585,8 @@ fn ready_card_actions_and_optional_rows_use_compact_layout() {
 #[test]
 fn runtime_surfaces_render_both_themes_at_supported_dpi() {
     let window = platform();
-    let folder = std::env::temp_dir()
-        .join("nubi-native-20261120-stage5")
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/native/stage5")
         .join("renders");
     std::fs::create_dir_all(&folder).unwrap();
     for dark in [false, true] {

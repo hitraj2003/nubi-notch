@@ -1,52 +1,32 @@
 import { Theme } from "theme.slint";
 export { NativeAlert } from "alert.slint";
-export { Theme }
+export { Theme, Skin } from "theme.slint";
 export { IconFrames } from "icons.slint";
 export { NativeLauncher } from "runtime.slint";
 export { ParityPanel } from "panel.slint";
+export { AgentsWindow, WatchData, WatchRow } from "watch.slint";
 export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay } from "panel-data.slint";
 export { Session, Fixture } from "fixture.slint";
-export { NotchData, NotchUpdate, NotchSession, NotchProvider, UsageWindow, NotchRequest, RequestOption, DeskRow, DeskSection } from "notch-data.slint";
+export { NotchData, NotchUpdate, NotchSession, NotchDetail, StoryRow, NotchTask, AwayAgent, NotchProvider, UsageWindow, UsageStory, NotchRequest, RequestOption, DeskRow, DeskSection } from "notch-data.slint";
 import { NotchData, NotchProvider } from "notch-data.slint";
-import { Fixture } from "fixture.slint";
 import { Arc, ProviderMark, SourceIcon, Hint } from "parity-widgets.slint";
-import { LiveSessionRow, RequestCard, UpdateCard, NotchButton, NotchTip } from "notch-cards.slint";
+import { UpdateCard, UsageBlock, DeskBlock, DeskEmpty, Toast, NotchButton, NotchTip, Agents } from "notch-cards.slint";
+import { SessionsPane } from "agent-view.slint";
+import { Glyph, Kit, Divider } from "kit.slint";
 import { ControlsPane, TileGallery } from "controls.slint";
 import { ControlsData } from "controls-data.slint";
 import { MusicPane } from "media.slint";
+import { ToolsPane } from "tools.slint";
+import { ToolsData } from "tools-data.slint";
+export { Kit } from "kit.slint";
+export { ToolsData, ClipboardRow, ToolColor, MonitorRow, ShelfRow } from "tools-data.slint";
 import { MediaData } from "media-data.slint";
 export { MediaData, MediaLine, OutputDevice, OutputApp } from "media-data.slint";
 export { ControlsData, ControlTile, ControlDevice } from "controls-data.slint";
-import "../assets/Geist400.ttf";
-import "../assets/Geist500.ttf";
-import "../assets/Geist600.ttf";
-import "../assets/NubiFigures.ttf";
-
-component InlineNotice inherits Rectangle {
-    in property <length> width-limit;
-    private property <length> text-width: max(1px, self.width - 58px);
-    private property <length> body-row-height: NotchData.alert-body == "" ? 0px : body-measure.preferred-height;
-    private property <length> text-height: title-size.preferred-height + (root.body-row-height > 0px ? 1px + root.body-row-height : 0px);
-    width: min(root.width-limit, 58px + max(title-size.preferred-width, body-width.preferred-width));
-    height: max(28px, root.text-height) + 20px;
-    title-size := Text { text: NotchData.alert-title; font-family: Theme.semibold; font-size: 13px; opacity: 0; }
-    body-width := Text { text: NotchData.alert-body; font-size: 12px; opacity: 0; }
-    body-measure := Text { text: NotchData.alert-body; width: root.text-width; font-size: 12px; wrap: word-wrap; max-lines: 2; overflow: elide; opacity: 0; }
-    Rectangle {
-        x: 10px; y: (parent.height - self.height) / 2; width: 28px; height: 28px; border-radius: 14px;
-        background: NotchData.alert-kind == "done" ? Theme.ok.with-alpha(0.16) : NotchData.alert-kind == "permission" || NotchData.alert-kind == "question" ? Theme.warn.with-alpha(0.16) : Theme.info.with-alpha(0.18);
-        Image { x: 7px; y: 7px; width: 14px; height: 14px;
-            source: NotchData.alert-kind == "done" ? @image-url("../assets/notch-alert-success.svg") : NotchData.alert-kind == "permission" || NotchData.alert-kind == "question" ? @image-url("../assets/notch-alert-warning.svg") : @image-url("../assets/notch-alert-info.svg");
-            colorize: NotchData.alert-kind == "done" ? Theme.ok : NotchData.alert-kind == "permission" || NotchData.alert-kind == "question" ? Theme.warn : Theme.info;
-        }
-    }
-    Text { x: 46px; y: (root.height - root.text-height) / 2; width: root.text-width; height: title-size.preferred-height;
-        text: NotchData.alert-title; font-family: Theme.semibold; font-size: 13px; color: Theme.ink; max-lines: 1; overflow: elide; }
-    Text { x: 46px; y: (root.height - root.text-height) / 2 + title-size.preferred-height + 1px; width: root.text-width; height: root.body-row-height;
-        text: NotchData.alert-body; font-size: 12px; color: Theme.ink-2; wrap: word-wrap; max-lines: 2; overflow: elide; }
-    accessible-role: text;
-    accessible-label: NotchData.alert-title + " " + NotchData.alert-body;
-}
+// Geist with digits of one width.
+import "../assets/NubiFigures400.ttf";
+import "../assets/NubiFigures500.ttf";
+import "../assets/NubiFigures600.ttf";
 
 component ProviderRing inherits Rectangle {
     in property <NotchProvider> provider;
@@ -54,91 +34,39 @@ component ProviderRing inherits Rectangle {
     in property <float> phase;
     in property <float> pulse-phase;
     in property <float> refresh-phase;
-    in property <float> equalizer-phase;
+    // While a request waits, the closed notch says that and drops the numbers.
+    in property <bool> bare;
+    // One ring at a time: a waiting agent matters more than its limits.
+    private property <bool> asking: root.provider.activity == "attention";
+    private property <bool> working: root.provider.activity == "working";
+    private property <bool> weekly: !root.asking && root.provider.has-week && root.provider.week >= 80;
     // Slint rounds Text.preferred-width to whole logical pixels. Measure at
     // 100x to retain CSS-like fractional advances before the final shell rounding.
     private property <bool> is-pct: root.provider.text != "…" && root.provider.text != "—" && root.provider.text != "";
-    measure := Text { visible: false; text: root.provider.text; font-family: Theme.num; font-size: 1100px; font-weight: 500; }
-    // Keep source advances for layout, but reserve the actual heavier ink bounds.
-    ink-measure := Text { visible: false; text: root.provider.text; font-family: Theme.num;
-        font-size: Theme.snap(root.side ? 10px : 11px); font-weight: Theme.notch-compact-weight; }
-    width: root.side ? 30px : 36px + measure.preferred-width / 100; height: root.side ? 44px : 30px;
-    Rectangle { x: 0px; y: 0px; width: 30px; height: 30px; opacity: root.provider.stale ? 0.5 : 1;
-        if root.provider.has-week : Arc { width: 30px; height: 30px; percent: root.provider.week;
-            radius: 14.4; stroke: 1.6; track: Theme.dark ? #ffffff14 : #1d1b1714; ink: Fixture.usage-color(root.provider.week, false); }
-        Arc { width: 30px; height: 30px; percent: root.provider.session; ink: Fixture.usage-color(root.provider.session, true); }
-        if root.provider.activity != "" : Rectangle { x: 0px; y: 0px; width: 30px; height: 30px;
-            transform-rotation: root.provider.activity == "working" && !Theme.reduced ? root.phase * 360deg : 0deg;
-            opacity: root.provider.activity == "attention" && !Theme.reduced ? 0.625 + 0.375 * cos(root.pulse-phase * 360deg) : 1;
-            Arc { width: 30px; height: 30px; radius: 7.6; stroke: 1.4; track: transparent;
-                percent: root.provider.activity == "working" ? 28 : 100;
-                ink: root.provider.activity == "attention" ? Theme.warn : Theme.notch-activity; }
-        }
-        ProviderMark { x: Theme.snap(9.5px); y: Theme.snap(9.5px); width: Theme.snap(11px); height: Theme.snap(11px);
-            provider: root.provider.provider; opacity: root.provider.session >= 100 ? 0.35 : 1; }
+    measure := Text { visible: false; text: root.slot; font-family: Theme.num; font-size: Theme.row-size * 100; font-weight: Theme.row-weight; }
+    // One digit keeps the room of two, so 9% to 10% does not move the notch.
+    private property <string> slot: root.is-pct && root.provider.session < 9.5 ? "00%" : root.provider.text;
+    width: root.side || root.bare ? 20px : 25px + measure.preferred-width / 100; height: root.side ? 34px : 20px; // A 20px ring; the closed notch lies over other windows, so it stays small.
+    Rectangle { x: 0px; y: 0px; width: 20px; height: 20px; opacity: root.provider.stale ? 0.5 : 1;
+        // Every ring is drawn like the timer's: 20px wide and 2px thick, on whole pixels (8 to 10px from the middle).
+        // The week shows only when it is what will stop the work: inside (5 to 7px), with a smaller mark (4px),
+        // so 1px stays free between them and nothing touches.
+        if root.weekly : Arc { width: 20px; height: 20px; percent: root.provider.week;
+            radius: 9; stroke: 2; track: Theme.track; ink: Agents.limit(root.provider.week, Theme.notch-activity); }
+        // Work shows as a breathing mark, not as one more ring. Without motion the track is tinted instead.
+        if !root.asking : Arc { width: 20px; height: 20px; radius: 13.5; stroke: 2; percent: root.provider.session;
+            track: root.working && Theme.reduced ? Theme.notch-activity.with-alpha(0.3) : Theme.track;
+            ink: Agents.limit(root.provider.session, Theme.notch-activity); }
+        if root.asking : Arc { width: 20px; height: 20px; radius: 13.5; stroke: 2; track: transparent; percent: 100; ink: Theme.warn;
+            opacity: Theme.reduced ? 1 : 0.625 + 0.375 * cos(root.pulse-phase * 360deg); }
+        ProviderMark { x: root.weekly ? Theme.snap(6px) : Theme.snap(5px); y: self.x; width: root.weekly ? Theme.snap(8px) : Theme.snap(10px); height: self.width;
+            provider: root.provider.provider; opacity: root.provider.session >= 100 ? 0.35 : root.working && !Theme.reduced ? 0.7 + 0.3 * cos(root.pulse-phase * 360deg) : 1; }
     }
-    percent := Text { x: Theme.align(root.side ? (30px - self.width) / 2 : 36px, parent.absolute-position.x); y: Theme.align(root.side ? 32px : 0px, parent.absolute-position.y) + Theme.notch-compact-y; width: max(root.side ? 34px : measure.preferred-width / 100, ink-measure.preferred-width + 2 * Theme.pixel); height: Theme.snap(root.side ? 12px : 30px);
-        text: root.is-pct ? round(root.provider.session) : root.provider.text; color: Theme.ink-2; font-family: Theme.num; font-size: Theme.snap(root.side ? 10px : 11px); font-weight: Theme.notch-compact-weight;
-        vertical-alignment: center; horizontal-alignment: root.side ? center : left; }
-    if root.is-pct : Text { x: root.side ? percent.x + (percent.width + num-measure.preferred-width) / 2 : percent.x + num-measure.preferred-width; y: percent.y; height: percent.height;
-        text: "%"; color: Theme.ink-2; font-family: Theme.num; font-size: percent.font-size; font-weight: Theme.notch-compact-weight + 100; vertical-alignment: center; }
-    num-measure := Text { visible: false; text: round(root.provider.session); font-family: Theme.num; font-size: percent.font-size; font-weight: Theme.notch-compact-weight; }
-    pct-measure := Text { visible: false; text: "%"; font-family: Theme.num; font-size: percent.font-size; font-weight: Theme.notch-compact-weight + 100; }
+    // The number sets the text style of the whole row. Under a side ring only 34px are free, so it is 10px there.
+    if !root.bare : Text { x: root.side ? -7px : 25px; y: root.side ? 21px : 0px; width: root.side ? 34px : parent.width - 25px; height: root.side ? 12px : 20px;
+        text: root.is-pct ? round(root.provider.session) + "%" : root.provider.text; color: Theme.row-ink; font-family: Theme.num;
+        font-size: root.side ? Theme.snap(10px) : Theme.row-size; font-weight: Theme.row-weight; vertical-alignment: center; horizontal-alignment: root.side ? center : left; }
     accessible-role: text; accessible-label: root.provider.name + ": " + root.provider.text + " of session";
-}
-
-component Pie inherits Rectangle {
-    in property <float> percent;
-    in property <bool> soft;
-    width: 44px; height: 44px;
-    Rectangle { x: Theme.snap(0.5px); y: Theme.snap(0.5px); width: Theme.snap(43px); height: Theme.snap(43px); border-radius: 22px; background: Theme.dark ? #ffffff1a : #1d1b171a; }
-    if root.percent >= 100 : Rectangle { x: Theme.snap(0.5px); y: Theme.snap(0.5px); width: Theme.snap(43px); height: Theme.snap(43px); border-radius: 22px; background: Fixture.usage-color(root.percent, root.soft); }
-    if root.percent > 0 && root.percent < 100 : Path { width: 44px; height: 44px; viewbox-width: 44; viewbox-height: 44;
-        fill: Fixture.usage-color(root.percent, root.soft);
-        MoveTo { x: 22; y: 22; } LineTo { x: 22; y: 0.5; }
-        ArcTo { radius-x: 21.5; radius-y: 21.5; x: 22 + 21.5 * sin(root.percent * 3.6deg); y: 22 - 21.5 * cos(root.percent * 3.6deg); sweep: true; large-arc: root.percent > 50; }
-        Close {} }
-}
-
-component UsageCard inherits Rectangle {
-    in property <NotchProvider> provider;
-    min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-    height: ceil(((root.provider.windows.length == 0 ? (root.provider.message == "" ? 16px + heading.preferred-height : 46px + message.preferred-height) : 46.2px + windows.preferred-height) + 16px) / 1px) * 1px;
-    border-radius: 16px; background: Theme.row;
-    ProviderMark { x: 16px; y: 16px; provider: root.provider.provider; }
-
-    heading := Text { letter-spacing: Theme.notch-provider-spacing; x: Theme.align(40px, parent.absolute-position.x); y: Theme.align(16px, parent.absolute-position.y) + Theme.notch-title-y; height: Theme.snap(18.2px); text: root.provider.name; color: Theme.ink; font-size: Theme.snap(13px); font-family: Theme.semibold; font-weight: Theme.notch-title-weight; }
-    Text { x: Theme.align(100px, parent.absolute-position.x); y: Theme.align(17px, parent.absolute-position.y); width: parent.width - 116px; text: root.provider.status; color: Theme.ink-3; font-size: Theme.snap(11px); overflow: elide; horizontal-alignment: right; }
-    message := Text { visible: root.provider.windows.length == 0; x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(46px, parent.absolute-position.y); width: parent.width - 32px; text: root.provider.message; color: Theme.ink-3; font-size: 12px; wrap: word-wrap; }
-    windows := HorizontalLayout { height: self.preferred-height; x: 16px; y: 46.2px; width: parent.width - 32px; spacing: 16px;
-        for usage[window] in root.provider.windows : Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; height: max(3px + 44px, usage.reset == "" ? 0px : 34.4px + Theme.notch-caption-y + reset.height);
-
-            Pie { x: 0px; y: 3px; percent: usage.percent; soft: window == 0; }
-            big-num := Text { x: Theme.align(54px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y) + Theme.notch-number-y; height: Theme.snap(17.6px); vertical-alignment: center; text: round(usage.percent); color: Theme.ink; font-family: Theme.num; font-size: Theme.snap(16px); font-weight: Theme.notch-number-weight; }
-                Text { x: big-num.x + big-num.preferred-width; y: big-num.y; height: big-num.height; vertical-alignment: center; text: "%"; color: Theme.ink; font-family: Theme.num; font-size: Theme.snap(16px); font-weight: Theme.notch-number-weight + 100; }
-            Text { x: Theme.align(54px, parent.absolute-position.x); y: Theme.align(17.6px, parent.absolute-position.y) + Theme.notch-body-y; height: Theme.snap(16.8px); vertical-alignment: center; letter-spacing: Theme.notch-body-spacing; text: usage.label; color: Theme.ink-2; font-size: Theme.snap(12px); font-weight: Theme.notch-body-weight; }
-            reset := Text { x: Theme.align(54px, parent.absolute-position.x); y: Theme.align(34.4px, parent.absolute-position.y) + Theme.notch-caption-y; height: Theme.snap(15.4px); vertical-alignment: center; letter-spacing: Theme.notch-caption-spacing; text: usage.reset; color: Theme.ink-3; font-size: Theme.snap(11px); font-weight: Theme.notch-caption-weight; }
-        }
-    }
-}
-
-component DeskEmptyCard inherits Rectangle {
-    height: (NotchData.desk-loading ? loading.y + loading.height : actions.y + actions.height) + 20px;
-    border-radius: 16px; background: Theme.row;
-
-    heading := Text { x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(20px, parent.absolute-position.y); width: parent.width - 32px; text: NotchData.desk-title; accessible-live-region: polite; color: Theme.ink; font-family: Theme.semibold; font-weight: Theme.notch-title-weight; horizontal-alignment: center; }
-    message := Text { visible: !NotchData.desk-loading; x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(50px, parent.absolute-position.y); width: parent.width - 32px; text: NotchData.desk-message; wrap: word-wrap; color: Theme.ink-2; font-size: 12px; horizontal-alignment: center; }
-    loading := Rectangle { visible: NotchData.desk-loading; x: 16px; y: 54px; width: parent.width - 32px; height: steps.y + steps.height;
-        for i in [0,1,2] : Rectangle { y: i * 24px; width: parent.width * (i == 0 ? 0.6 : i == 1 ? 0.85 : 0.45); height: 12px; border-radius: 6px; background: Theme.notch-ink-12; }
-        steps := HorizontalLayout { y: 84px; height: 3px; spacing: 4px;
-            for step in [0,1,2,3] : Rectangle { width: 18px; height: 3px; border-radius: 2px; background: step <= NotchData.desk-step ? Theme.ok : Theme.notch-ink-12; }
-            Rectangle { horizontal-stretch: 1; }
-        }
-    }
-    actions := HorizontalLayout { visible: !NotchData.desk-loading; x: 16px; y: (NotchData.desk-message == "" ? 20px + heading.preferred-height : 50px + message.preferred-height) + 16px; width: parent.width - 32px; height: 28px; spacing: 8px;
-        NotchButton { text: NotchData.desk-retry ? "Try again" : "Log in with email"; primary: true; clicked => { NotchData.desk-action(NotchData.desk-retry ? "refresh" : "login"); } }
-        NotchButton { visible: !NotchData.desk-retry; text: "Get browser extension"; clicked => { NotchData.desk-action("extension_download"); } }
-    }
 }
 
 export component NotchWindow inherits Window {
@@ -161,7 +89,6 @@ export component NotchWindow inherits Window {
     in property <float> phase;
     in property <float> pulse-phase;
     in property <float> refresh-phase;
-    in property <float> equalizer-phase;
     in property <float> content-opacity: 1;
     in property <length> open-height: 188px;
     out property <bool> popover-shown: ControlsData.gallery && ControlsData.editing && root.tab == 4 && root.view-mode == 3;
@@ -176,11 +103,15 @@ export component NotchWindow inherits Window {
     out property <length> popover-y: root.side ? clamp(root.shape-y, 8px, root.height - self.popover-height - 8px)
         : root.edge == 1 ? root.shape-y - self.popover-height - 8px
         : root.shape-y + root.shape-height + 8px;
-    out property <length> compact-width: max(NotchData.providers.length == 1 ? 56px : 120px,
+    out property <length> compact-width: max(40px,
         round(compact-layout.preferred-width / 1px) * 1px);
+    // The extra 20px is the clock's ring; omit the entire row when inactive.
+    out property <length> compact-side-height: NotchData.providers.length * 40px + 10px
+        + (NotchData.pending-count + NotchData.missed-count > 0 ? 24px : 0px)
+        + (ToolsData.clock-active ? 20px + Theme.space : 0px);
     in property <string> menu-key;
     in property <string> menu-error;
-    private property <string> confirmation-message: root.confirmation == 1 ? "Stops this agent and its running commands. The terminal window stays open." : "Sends /compact when this session is idle. Keep the terminal prompt empty until it runs.";
+    private property <string> confirmation-message: root.confirmation == 1 ? "Stops this agent and its running commands. The terminal window stays open." : "The agent keeps a summary instead of every message. Nubi sends /compact when it is idle, so leave the terminal prompt empty until then.";
     // Rust finds the narrowest body width preserving the line count at the menu cap.
     in property <length> confirmation-fit: 280px - 32px;
     in property <length> confirmation-probe: 280px - 32px;
@@ -188,10 +119,12 @@ export component NotchWindow inherits Window {
     out property <length> confirmation-wrap-height: confirm-wrap.preferred-height;
     out property <length> confirmation-probe-height: confirm-probe.preferred-height;
     out property <length> session-menu-height: session-menu.height;
-    confirm-wrap := Text { visible: false; width: root.confirmation-limit; text: root.confirmation-message; wrap: word-wrap; font-size: Theme.snap(12px); font-weight: Theme.notch-body-weight; }
-    confirm-probe := Text { visible: false; width: root.confirmation-probe; text: root.confirmation-message; wrap: word-wrap; font-size: Theme.snap(12px); font-weight: Theme.notch-body-weight; }
+    confirm-wrap := Text { visible: false; width: root.confirmation-limit; text: root.confirmation-message; wrap: word-wrap; font-size: Theme.snap(12px); }
+    confirm-probe := Text { visible: false; width: root.confirmation-probe; text: root.confirmation-message; wrap: word-wrap; font-size: Theme.snap(12px); }
     in property <bool> menu-busy;
     in property <bool> compact-queued;
+    // How long the conversation is: the reason to compact it.
+    in property <string> menu-size;
     in-out property <int> confirmation;
     in-out property <int> menu-index;
     in-out property <int> tab: 1;
@@ -200,9 +133,15 @@ export component NotchWindow inherits Window {
     private property <int> focus-tab: -1;
     private property <int> tip-index: -1;
     private property <length> tab-tip-x;
-    private property <[string]> tab-names: ["Waiting", "Sessions", "Usage", "DeskTime", "Controls", "Music"];
+    // 1 to 6. Tab 0 was Waiting; its requests are in Sessions now (owner, 2026-12-24).
+    private property <[string]> tab-names: ["", "Sessions", "Usage", "DeskTime", "Controls", "Music", "Tools"];
     // Display order of the tab strip. Controls (internal index 4) shows first.
-    private property <[int]> tab-order: NotchData.desk-visible ? (MediaData.active ? [4, 5, 0, 1, 2, 3] : [4, 0, 1, 2, 3]) : (MediaData.active ? [4, 5, 0, 1, 2] : [4, 0, 1, 2]);
+    private property <[int]> tab-order: NotchData.desk-visible ? (MediaData.active ? [4, 5, 6, 1, 2, 3] : [4, 6, 1, 2, 3]) : (MediaData.active ? [4, 5, 6, 1, 2] : [4, 6, 1, 2]);
+    private property <bool> tools-visible: root.opened && root.tab == 6;
+    changed tools-visible => { ToolsData.visible = self.tools-visible; ToolsData.visibility-changed(); }
+    // Runs after the state update, so the tools can take their own locks.
+    private property <bool> agents-hold-awake: ToolsData.awake-agents && ToolsData.agents-working;
+    changed agents-hold-awake => { ToolsData.visibility-changed(); }
     // Leave the Music tab when the app stops reporting a track.
     changed tab-order => { if root.tab == 5 && !MediaData.active { root.tab = 4; root.tab-selected(4); } }
     // Pane rise from old-nubi island.css: 6px up and fade in over 380ms on open and tab change,
@@ -212,12 +151,9 @@ export component NotchWindow inherits Window {
     private property <float> pane-ms: self.pane-live ? (animation-tick() - self.pane-born) / 1ms : 10000;
     private property <float> pane-p: Theme.reduced ? 1 : 1 - pow(1 - clamp(self.pane-ms / 380, 0, 1), 5);
     function pane-rise() { self.pane-born = animation-tick(); self.pane-live = true; }
-    pure function row-rise(i: int) -> float {
-        Theme.reduced ? 1 : 1 - pow(1 - clamp((self.pane-ms - min(i, 8) * 28) / 380, 0, 1), 5)
-    }
     changed tab => { self.pane-rise(); NotchData.request-error = ""; }
     // Action errors belong to the moment they happened: clear after 4 s and on tab change,
-    // so a failed terminal jump never lingers onto the Waiting tab (owner, 2026-11-28).
+    // so a failed terminal jump never lingers onto another tab (owner, 2026-11-28).
     Timer { interval: 4s; running: NotchData.request-error != ""; triggered => { NotchData.request-error = ""; } }
     changed view-mode => { if self.view-mode == 3 { self.pane-rise(); } }
     Timer { interval: 100ms; running: root.pane-live; triggered => { if root.pane-ms > 700 { root.pane-live = false; } } }
@@ -228,57 +164,114 @@ export component NotchWindow inherits Window {
     callback tab-geometry(float, float);
     callback pill-clicked();
     callback drag-start();
+    // Escape with nothing left to step back from.
+    callback close-notch();
     out property <bool> typing: keys.has-focus;
     out property <bool> side: edge >= 2;
-    out property <length> open-width: side ? min(360px, root.width - 24px) : min(root.tab == 2 && NotchData.providers.length <= 1 ? max(360px, tabs-strip.preferred-width + 140px)
-        // Music wraps the compact player; lyrics need the full width.
-        : root.tab == 5 && !MediaData.show-lyrics && !MediaData.show-output ? max(344px, tabs-strip.preferred-width + 140px) : 620px, root.width - 48px);
+    // Tabs wrap their content, but never cut the header. The strip stands in the middle, so a wider or narrower tab
+    // does not move the icons under the pointer; side edges have one width, because there one side is fixed.
+    // 104px on both sides holds the three icons on the right and keeps the middle free.
+    out property <length> open-width: side ? min(max(380px, tabs-strip.preferred-width + header.icon-width * 3 + Theme.space * 6), root.width - 24px)
+        : min(max(root.tab == 6 ? tools-pane.content-width + 32px : root.tab == 5 ? music-pane.content-width + 24px : root.tab == 4 ? controls-pane.content-width + 24px : root.agent-width, root.strip-room + 2 * 104px + 24px), root.width - 48px);
+    // The strip with the longest name selected: the width does not follow the name.
+    private property <length> strip-room: tabs-strip.preferred-width + 56px - current-name.preferred-width;
+    current-name := Text { visible: false; text: root.tab-names[root.tab]; font-family: Theme.semibold; font-weight: 600; font-size: 12px; }
+    // Reading width (stated maximum): a step stays near its time. Nothing running needs no more than the tabs.
+    private property <length> agent-width: root.tab == 1 ? (NotchData.sessions.length == 0 && NotchData.requests.length == 0 ? 0px : 644px) : root.tab == 2 && NotchData.providers.length > 1 ? 676px : 560px;
+    // The icons stand on the side of the notch that never moves.
+    private property <bool> up: root.edge == 1;
     in property <bool> inline-notifications;
     in property <bool> desk-available: false;
     in property <bool> alert-active;
-    out property <length> alert-width: alert-row.width;
-    out property <length> alert-height: alert-row.height;
-    out property <length> notice-width: inline-pill.width;
-    out property <length> notice-height: inline-pill.height;
-    out property <length> requests-content-height: max(42px, requests-layout.preferred-height + (NotchData.update.id == "" ? 0px : update-card.height + (NotchData.requests.length == 0 ? 0px : Theme.space)));
+    out property <length> alert-width: toast.width;
+    out property <length> alert-height: toast.height;
+    out property <length> notice-width: toast.width;
+    out property <length> notice-height: toast.height;
+    in property <length> toast-fit: 1000px;
+    in property <length> toast-probe: 1000px;
+    out property <length> toast-room: toast.body-room;
+    out property <length> toast-wrap-height: toast.wrap-height;
+    out property <length> toast-probe-height: toast.probe-height;
+    out property <length> toast-line-height: toast.line-height;
+    private property <bool> listing: root.tab == 1;
+    out property <length> requests-content-height: sessions-pane.content-height;
+    // An agent that asks comes into view by itself. A click already on its way must not land on "Allow".
+    private property <bool> landing;
+    public function land(open: bool) { if root.tab == 1 && NotchData.input-focused { keys.focus(); } // Words must not go to the next agent.
+        viewport.content-y = 0px; root.landing = open; }
+    Timer { interval: 400ms; running: root.landing; triggered => { root.landing = false; } }
+    // The update offer hangs under the closed notch, like a toast. An alert goes before it.
+    private property <bool> offering: root.view-mode == 2 && !root.alert-active && NotchData.update.id != "";
+    in property <length> update-fit: 1000px;
+    in property <length> update-probe: 1000px;
+    out property <length> update-room: update-card.detail-room;
+    out property <length> update-wrap-height: update-card.wrap-height;
+    out property <length> update-probe-height: update-card.probe-height;
+    out property <length> update-width: update-card.width + 32px;
+    out property <length> update-height: update-card.height + 24px;
     out property <bool> update-card-held: update-card.held;
     out property <length> controls-content-height: controls-pane.content-height + 6px;
     out property <length> desk-empty-height: desk-empty.height;
-    out property <length> usage-content-height: root.side ? usage-vertical.preferred-height : usage-horizontal.preferred-height;
+    out property <length> sessions-content-height: sessions-pane.content-height;
+    out property <length> usage-content-height: Theme.space + (root.side ? usage-vertical.preferred-height : usage-horizontal.preferred-height);
     out property <length> music-content-height: music-pane.content-height + 6px;
+    out property <length> tools-content-height: tools-pane.content-height;
     // Animation settling is an acknowledgment rule, not a reason to pause a
     // readable notice. Only an actually clipped/hidden card holds its clock.
-    out property <bool> update-card-visible: root.ready && root.opened && root.view-mode == 3 && root.tab == 0
-        && root.content-opacity > 0.01 && NotchData.update.id != ""
-        && update-card.absolute-position.y < min(viewport.absolute-position.y + viewport.height, root.shape-y + root.shape-height)
-        && update-card.absolute-position.y + update-card.height > max(viewport.absolute-position.y, root.shape-y);
-    // Acknowledge only a complete, settled card inside the visible scroll viewport.
-    out property <bool> update-card-shown: root.update-card-visible
-        && root.content-opacity >= 0.99 && NotchData.update.id != ""
+    out property <bool> update-card-visible: root.ready && root.offering && root.content-opacity > 0.01
+        && update-card.absolute-position.y < root.shape-y + root.shape-height
+        && update-card.absolute-position.y + update-card.height > root.shape-y;
+    // Acknowledge only a complete, settled card inside the shape.
+    out property <bool> update-card-shown: root.update-card-visible && root.content-opacity >= 0.99
+        && update-card.absolute-position.x >= root.shape-x - Theme.pixel
+        && update-card.absolute-position.x + update-card.width <= root.shape-x + root.shape-width + Theme.pixel
         && update-card.absolute-position.y >= root.shape-y - Theme.pixel
-        && update-card.absolute-position.y + update-card.height <= root.shape-y + root.shape-height + Theme.pixel
-        && update-card.absolute-position.y >= viewport.absolute-position.y - Theme.pixel
-        && update-card.absolute-position.y + update-card.height <= viewport.absolute-position.y + viewport.height + Theme.pixel;
+        && update-card.absolute-position.y + update-card.height <= root.shape-y + root.shape-height + Theme.pixel;
     private property <length> shape-width: (side ? depth : along) * 1px;
     private property <length> shape-height: (side ? along : depth) * 1px;
     private property <length> shift: clamp((offset + expansion-offset) * 1px, -(side ? root.height - outline.height : root.width - outline.width) / 2, (side ? root.height - outline.height : root.width - outline.width) / 2);
-    private property <length> shape-x: side ? edge == 2 ? 0px : root.width - shape-width : (root.width - shape-width) / 2 + shift;
-    private property <length> shape-y: side ? (root.height - shape-height) / 2 + shift : edge == 0 ? 0px : root.height - shape-height;
-    public pure function px(u: float, v: float) -> float { return side ? edge == 2 ? v : depth - v : u; }
-    public pure function py(u: float, v: float) -> float { return side ? u : edge == 0 ? v : depth - v; }
+    out property <length> shape-x: side ? edge == 2 ? 0px : root.width - shape-width : (root.width - shape-width) / 2 + shift;
+    out property <length> shape-y: side ? (root.height - shape-height) / 2 + shift : edge == 0 ? 0px : root.height - shape-height;
+    public pure function px(u: float, v: float) -> float { return side ? edge == 2 ? v : outline.d - v : u; }
+    public pure function py(u: float, v: float) -> float { return side ? u : edge == 0 ? v : outline.d - v; }
+    // Parts of the notch ask the theme for the ground below them.
+    init => { Theme.side-of = root.edge; Theme.notch-depth = root.depth * 1px; Theme.room-x = root.width; Theme.room-y = root.height; }
+    changed edge => { Theme.side-of = root.edge; }
+    changed depth => { Theme.notch-depth = root.depth * 1px; }
+    changed width => { Theme.room-x = root.width; }
+    changed height => { Theme.room-y = root.height; }
     public function focus-menu() { keys.focus(); }
     public function focus-requests() { keys.focus(); }
 
     outline := Path {
         visible: root.ready;
+        // The Fade surface runs out below the last line: this tail is the fade itself, not empty room. The closed notch has none.
+        private property <float> open: Theme.skinned && Theme.skin.fade ? clamp((root.depth - 60) / 60, 0, 1) : 0;
+        private property <float> tail: 46 * self.open;
         private property <float> a: root.along + 2 * e;
-        private property <float> d: max(1, root.depth);
-        private property <float> r: min(root.corner, d / 2, root.along / 2);
-        private property <float> e: min(root.ear, max(0, d - r));
-        x: root.side ? root.shape-x : root.shape-x - e * 1px;
-        y: root.side ? root.shape-y - e * 1px : root.shape-y;
+        private property <float> d: max(1, root.depth) + self.tail;
+        private property <float> r: min(root.corner, root.depth / 2, root.along / 2) * (1 - self.open);
+        private property <float> e: min(root.ear, max(0, max(1, root.depth) - min(root.corner, root.depth / 2, root.along / 2)));
+        x: root.side ? root.shape-x - (root.edge == 3 ? self.tail * 1px : 0px) : root.shape-x - e * 1px;
+        y: root.side ? root.shape-y - e * 1px : root.shape-y - (root.edge == 1 ? self.tail * 1px : 0px);
         width: (root.side ? d : a) * 1px; height: (root.side ? a : d) * 1px;
-        fill: Theme.notch-bg;
+        // From the screen edge inward, and along the edge.
+        private property <angle> inward: root.edge == 0 ? 180deg : root.edge == 1 ? 0deg : root.edge == 2 ? 90deg : 270deg;
+        private property <angle> along: root.side ? 180deg : 90deg;
+        private property <color> from: Theme.ground-from;
+        private property <color> to: Theme.ground-to;
+        // The surface that follows the agent changes its color gently.
+        animate from, to { duration: Theme.reduced || !root.opened ? 0ms : 300ms; easing: ease-out; }
+        private property <float> part: Theme.skin.part;
+        pure function left(alpha: float) -> color { return Theme.skin.solid.with-alpha(1 - self.open * (1 - alpha)); }
+        pure function before(rest: float) -> float { return max(0.3, (self.d - rest) / self.d); }
+        fill: !Theme.skinned ? Theme.notch-bg
+            : Theme.skin.fade ? @linear-gradient(self.inward, Theme.skin.solid 0%, self.left(0.97) 30%, self.left(self.part) self.before(78), self.left(self.part * 0.62) self.before(42), self.left(self.part * 0.2) self.before(16), self.left(0) 100%)
+            : Theme.skin.mica ? @linear-gradient(self.along, Theme.skin.wall1 0%, Theme.skin.wall2 25%, Theme.skin.wall3 50%, Theme.skin.wall4 75%, Theme.skin.wall5 100%)
+            : @linear-gradient(self.inward, self.from 0%, self.from min(0.5, 8 / self.d), self.to 85%);
+        // The edge line comes in away from the screen edge: there the notch belongs to the screen.
+        stroke-width: Theme.skinned && !Theme.skin.fade ? Theme.pixel : 0px;
+        stroke: @linear-gradient(self.inward, Theme.edge.with-alpha(0) min(0.4, 10 / self.d), Theme.edge min(0.9, 60 / self.d));
         MoveTo { x: root.px(0,0); y: root.py(0,0); }
         LineTo { x: root.px(outline.a,0); y: root.py(outline.a,0); }
         CubicTo { control-1-x: root.px(outline.a - outline.e * 0.62,0); control-1-y: root.py(outline.a - outline.e * 0.62,0);
@@ -301,7 +294,7 @@ export component NotchWindow inherits Window {
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             if root.menu-key == "" {
-                if root.view-mode == 3 && root.tab == 0 && !NotchData.input-focused
+                if root.view-mode == 3 && root.listing && !NotchData.input-focused
                     && !event.modifiers.alt && !event.modifiers.meta
                     && NotchData.request-key(event.text, event.modifiers.control) { return accept; }
                 return reject;
@@ -316,35 +309,55 @@ export component NotchWindow inherits Window {
             if event.text == " " || event.text == "\n" { root.menu-select(root.menu-index); return accept; }
             return reject;
         }
-        key-pressed(event) => { if event.text == Key.Escape { root.tip-index = -1; NotchData.detail-tip = ""; NotchData.close-menu(); return accept; } return reject; }
+        key-pressed(event) => { if event.text == Key.Escape {
+                if root.tab == 5 && MediaData.show-output { music-pane.close-output(); return accept; }
+                if root.tab == 1 && NotchData.input-focused && root.menu-key == "" { self.focus(); return accept; }
+                if root.tab == 4 && ControlsData.list != "" { ControlsData.open-list("", ""); self.focus(); return accept; }
+                root.tip-index = -1; NotchData.detail-tip = ""; NotchData.close-menu();
+                if root.tab == 4 && ControlsData.editing { controls-pane.edit(); } else { root.close-notch(); }
+                return accept; }
+            if root.tab == 6 && root.view-mode == 3 && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && ToolsData.type-key(event.text) { return accept; }
+            return reject; }
         Rectangle { visible: root.ready; x: root.shape-x; y: root.shape-y; width: root.shape-width; height: root.shape-height; clip: true;
-            Rectangle { visible: root.view-mode == 1; x: root.side ? 0px : (parent.width - root.compact-width) / 2; y: root.side ? (parent.height - self.height) / 2 : 0px;
-                width: root.side ? 46px : root.compact-width; height: root.side ? NotchData.providers.length * 54px + 14px + (NotchData.pending-count + NotchData.missed-count > 0 ? 26px : 0px) : 44px;
+            Rectangle { visible: root.view-mode == 1; opacity: root.content-opacity; x: root.side ? 0px : (parent.width - root.compact-width) / 2; y: root.side ? (parent.height - self.height) / 2 : 0px;
+                width: root.side ? 34px : root.compact-width; height: root.side ? root.compact-side-height : 30px; // One 20px ring and 5px around it.
                 pill := TouchArea { clicked => { root.pill-clicked(); } pointer-event(event) => { if event.kind == down && event.button == left { root.drag-start(); } } }
                 for provider[index] in NotchData.providers : ProviderRing {
-                    visible: root.side; x: 8px; y: 12px + index * 54px;
+                    visible: root.side; x: 7px; y: 8px + index * 40px;
                     provider: provider; side: true; phase: root.phase; pulse-phase: root.pulse-phase;
                 }
+                if root.side && ToolsData.clock-active : Arc {
+                    x: (parent.width - self.width) / 2; y: NotchData.providers.length * 40px + Theme.space;
+                    width: 20px; height: 20px; percent: ToolsData.clock-progress * 100; // The same ring as the usage.
+                    radius: 13.5; stroke: 2; track: Theme.track; ink: Theme.notch-activity;
+                    accessible-role: text; accessible-label: ToolsData.compact-clock;
+                }
                 compact-layout := HorizontalLayout {
-                    visible: !root.side; x: 0px; y: 7px; height: 30px;
-                    padding-left: 10px; padding-right: 10px; spacing: 12px;
+                    visible: !root.side; x: 0px; y: 5px; height: 20px;
+                    padding-left: 9px; padding-right: 9px; spacing: 9px;
                     HorizontalLayout { spacing: 8px;
                     for provider in NotchData.providers : ProviderRing {
-                        provider: provider; side: false; phase: root.phase; pulse-phase: root.pulse-phase;
+                        provider: provider; side: false; bare: NotchData.compact-text != ""; phase: root.phase; pulse-phase: root.pulse-phase;
                     }
                     if NotchData.compact-text != "" : Text {
-                        text: NotchData.compact-text; color: Theme.ink-2; font-size: 12px;
+                        text: NotchData.compact-text; color: Theme.row-ink; font-family: Theme.num; font-weight: Theme.row-weight; font-size: Theme.row-size;
                         vertical-alignment: center;
                     }
+                    if ToolsData.clock-active : HorizontalLayout { spacing: Theme.space;
+                        // The same 20px ring as the usage.
+                        Rectangle { width: 20px; Arc { y: 0px; width: 20px; height: 20px; percent: ToolsData.clock-progress * 100; radius: 13.5; stroke: 2; track: Theme.track; ink: Theme.notch-activity; } }
+                        Text { text: ToolsData.compact-clock; color: Theme.row-ink; font-family: Theme.num; font-size: Theme.row-size; font-weight: Theme.row-weight; vertical-alignment: center; }
                     }
-                    if NotchData.pending-count + NotchData.missed-count > 0 || NotchData.glance != "" : HorizontalLayout { spacing: 8px;
-                    if NotchData.pending-count + NotchData.missed-count > 0 : VerticalLayout { alignment: center; Rectangle {
+                    }
+                    if NotchData.pending-count + NotchData.missed-count > (NotchData.compact-text == "" ? 0 : 1) || (NotchData.pending-count + NotchData.missed-count == 0 && NotchData.glance != "") : HorizontalLayout { spacing: 8px;
+                    // "Needs your OK" already says one; the badge counts from two.
+                    if NotchData.pending-count + NotchData.missed-count > (NotchData.compact-text == "" ? 0 : 1) : VerticalLayout { alignment: center; Rectangle {
                         width: max(18px, badge.preferred-width + 12px); height: 18px;
                         border-radius: 9px; background: badge-touch.pressed ? Theme.warn.darker(0.12) : badge-touch.has-hover ? Theme.warn.brighter(0.08) : Theme.warn;
                         animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
                         badge := Text { x: 0px; y: 0px; width: parent.width; height: parent.height;
                             text: NotchData.pending-count > 0 ? NotchData.pending-count : NotchData.missed-count;
-                            color: Theme.notch-bg; font-family: Theme.num; font-size: Theme.snap(11px); font-weight: 600;
+                            color: Theme.warn-ink; font-family: Theme.num; font-size: Theme.snap(11px); font-weight: 600;
                             horizontal-alignment: center; vertical-alignment: center; }
                         badge-touch := TouchArea { mouse-cursor: pointer; clicked => { if NotchData.pending-count == 0 { NotchData.terminal(""); } else { root.pill-clicked(); } } }
                     } }
@@ -352,88 +365,92 @@ export component NotchWindow inherits Window {
                         width: 18px; height: 18px; glyph: "close"; quiet: true; hint: "Dismiss"; clicked => { NotchData.dismiss(""); }
                     } }
                     if NotchData.pending-count + NotchData.missed-count == 0 && NotchData.glance != "" : Text {
-                        text: NotchData.glance; color: Theme.ink-2; font-family: Theme.num; font-size: 12px;
+                        text: NotchData.glance; color: Theme.row-ink; font-family: Theme.num; font-size: Theme.row-size; font-weight: Theme.row-weight;
                         vertical-alignment: center;
                     }
                 }
                 }
                 if root.side && NotchData.pending-count + NotchData.missed-count > 0 : Rectangle {
-                    x: 14px; y: parent.height - 22px; width: 20px; height: 18px; border-radius: 9px;
+                    x: 7px; y: parent.height - 24px; width: 20px; height: 18px; border-radius: 9px;
                     background: side-badge-touch.pressed ? Theme.warn.darker(0.12) : side-badge-touch.has-hover ? Theme.warn.brighter(0.08) : Theme.warn;
                     animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
                     Text { width: 100%; height: 100%; text: NotchData.pending-count > 0 ? NotchData.pending-count : NotchData.missed-count;
-                        color: Theme.notch-bg; font-family: Theme.num; font-size: Theme.snap(11px); font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        color: Theme.warn-ink; font-family: Theme.num; font-size: Theme.snap(11px); font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                     side-badge-touch := TouchArea { mouse-cursor: pointer; clicked => { if NotchData.pending-count == 0 { NotchData.terminal(""); } else { root.pill-clicked(); } } }
                 }
             }
             if root.view-mode == 0 : TouchArea { clicked => { root.pill-clicked(); } pointer-event(event) => { if event.kind == down { root.drag-start(); } } }
-            inline-pill := InlineNotice {
-                visible: root.view-mode == 2 && root.inline-notifications && root.alert-active;
-                width-limit: max(64px, min(320px, root.width - 24px));
+            toast := Toast { visible: root.view-mode == 2 && !root.offering && (!root.inline-notifications || root.alert-active);
+                // Stated maximums: 320px inside the notch, 360px for the classic top notice.
+                limit: max(64px, min(root.inline-notifications ? 320px : 360px, root.width - 24px));
+                fit: root.toast-fit; probe: root.toast-probe; stacked: root.side;
+                clicked => {
+                    if NotchData.alert-session == "" { root.pill-clicked(); return; }
+                    if self.answers { NotchData.open-session(NotchData.alert-session); root.pill-clicked(); NotchData.compose = true; return; }
+                    NotchData.terminal(NotchData.alert-session);
+                    // The open notch shows why the jump failed.
+                    if NotchData.request-error != "" { root.pill-clicked(); }
+                }
                 x: root.side ? root.edge == 2 ? 0px : parent.width - self.width : (parent.width - self.width) / 2;
                 y: root.side ? (parent.height - self.height) / 2 : root.edge == 1 ? parent.height - self.height : 0px;
                 opacity: root.content-opacity;
             }
-            alert-row := Rectangle { visible: root.view-mode == 2 && !root.inline-notifications;
-                // Preserve the legacy 360px maximum; shorter notices hug their measured text.
-                x: (parent.width - self.width) / 2; y: 0px;
-                width: min(360px, root.width - 24px, (48px + 12px) + max(alert-title.preferred-width, alert-body.preferred-width));
-                height: max(14px + 28px, NotchData.alert-title == "" ? 0px : 10px + alert-title.preferred-height, NotchData.alert-body == "" ? 0px : (NotchData.alert-title == "" ? 10px : 29px) + alert-body.preferred-height) + 14px;
-                Rectangle { x: 10px; y: 14px; width: 28px; height: 28px; border-radius: 14px;
-                    background: NotchData.alert-kind == "done" ? Theme.ok.with-alpha(0.16) : NotchData.alert-kind == "permission" ? Theme.warn.with-alpha(0.16) : Theme.info.with-alpha(0.18);
-                    Image { x: 7px; y: 7px; width: 14px; height: 14px;
-                        // Kokonut-style pop: spring in from 60% on appear.
-                        private property <bool> shown;
-                        Timer { interval: 16ms; running: !parent.shown; triggered => { parent.shown = true; } }
-                        transform-scale: self.shown || Theme.reduced ? 1 : 0.6; opacity: self.shown ? 1 : 0;
-                        animate transform-scale { duration: Theme.reduced ? 0ms : 420ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
-                        animate opacity { duration: Theme.reduced ? 0ms : 150ms; }
-                        source: NotchData.alert-kind == "done" ? @image-url("../assets/notch-alert-success.svg") : NotchData.alert-kind == "permission" ? @image-url("../assets/notch-alert-warning.svg") : @image-url("../assets/notch-alert-info.svg");
-                        colorize: NotchData.alert-kind == "done" ? Theme.ok : NotchData.alert-kind == "permission" ? Theme.warn : Theme.info; }
-                }
-                alert-title := Text { visible: NotchData.alert-title != ""; width: parent.width - 48px - 12px; overflow: elide; x: Theme.align(48px, parent.absolute-position.x); y: Theme.align(10px, parent.absolute-position.y); text: NotchData.alert-title; color: Theme.ink; font-family: Theme.semibold; font-weight: Theme.notch-title-weight + 100; }
-                alert-body := Text { visible: NotchData.alert-body != ""; x: Theme.align(48px, parent.absolute-position.x); y: Theme.align(NotchData.alert-title == "" ? 10px : 29px, parent.absolute-position.y); width: parent.width - 48px - 12px; text: NotchData.alert-body; overflow: elide; color: Theme.ink-2; font-size: Theme.snap(12px); font-weight: Theme.notch-body-weight; }
+            if root.offering : TouchArea { clicked => { root.pill-clicked(); } }
+            update-card := UpdateCard { visible: root.offering; opacity: root.content-opacity; stacked: root.side; fit: root.update-fit; probe: root.update-probe;
+                // Stated maximums, before the 16px insets: the offer with its countdown and both buttons on one row
+                // needs 480px, and a side edge stays narrow. Longer words wrap.
+                limit: min(root.side ? 304px : 496px, root.width - 56px);
+                x: root.side ? root.edge == 2 ? 16px : parent.width - self.width - 16px : (parent.width - self.width) / 2;
+                y: root.side ? (parent.height - self.height) / 2 : root.edge == 1 ? parent.height - self.height - 12px : 12px;
             }
             open-body := Rectangle { visible: root.view-mode == 3; opacity: root.content-opacity;
-                x: (parent.width - root.open-width) / 2; y: root.edge == 1 ? parent.height - root.open-height : 0px;
+                x: (parent.width - root.open-width) / 2; y: (root.edge == 1 ? parent.height - root.open-height : 0px) + (root.side ? 0px : (root.edge == 1 ? 1 : -1) * (1 - root.content-opacity) * 8px);
                 width: root.open-width; height: root.open-height;
-                header := Rectangle { x: 12px; y: 12px; width: parent.width - 24px; height: 32px;
+                header := Rectangle { x: 12px; y: root.up ? parent.height - 44px : 12px; width: parent.width - 24px; height: 32px;
                     // Reserve the complete toolbar before allocating the narrow tab strip.
-                    private property <length> icon-width: root.side ? 22px : 28px;
+                    private property <length> icon-width: root.side ? 24px : 28px; // All six tabs with a count leave 24px on a side edge.
                     private property <length> icons-x: self.width - 3 * self.icon-width - 8px;
                     TouchArea { pointer-event(event) => { if event.kind == down && event.button == left { root.drag-start(); } } }
-                    Rectangle { x: root.tab-x * 1px; y: 2px; width: root.tab-width * 1px; height: 28px;
+                    Rectangle { x: tabs-strip.x + root.tab-x * 1px; y: 2px; width: root.tab-width * 1px; height: 28px;
                         border-radius: 14px; background: Theme.notch-ink-12; }
-                    tabs-strip := HorizontalLayout { x: 0px; y: 2px; height: 28px; spacing: root.side ? 4px : 6px;
+                    tabs-strip := HorizontalLayout { x: root.side ? 0px : max(0px, min((parent.width - self.width) / 2, header.icons-x - self.width - 8px)); y: 2px; height: 28px; spacing: root.side ? 4px : 6px;
                         width: self.preferred-width;
                         for index[position] in root.tab-order : Rectangle {
-                            private property <string> icon: ["inbox", "sessions", "usage", "desktime", "controls", "music"][index];
+                            private property <string> icon: ["", "sessions", "usage", "desktime", "controls", "music", "tools"][index];
                             private property <bool> selected: root.tab == index;
-                            private property <bool> hot: tab-touch.has-hover || tab-key.has-focus;
+                            private property <bool> hot: tab-touch.has-hover || (tab-key.has-focus && Kit.keys);
+                            // Icons alone do not say enough: the name appears, like the hints on the right.
+                            private property <bool> unnamed: self.hot && (!self.selected || root.side);
+                            changed unnamed => { if self.unnamed { root.tip-index = 3 + index; root.tab-tip-x = tabs-strip.x + self.x; } else if root.tip-index == 3 + index { root.tip-index = -1; } }
                             changed selected => { if self.selected { root.tab-geometry(self.x / 1px, self.width / 1px); } }
                             changed x => { if self.selected { root.tab-geometry(self.x / 1px, self.width / 1px); } }
                             changed width => { if self.selected { root.tab-geometry(self.x / 1px, self.width / 1px); } }
                             private property <int> requested-focus: root.focus-tab;
                             changed requested-focus => { if root.focus-tab == index { tab-key.focus(); } }
                             private property <length> badge-width: count.text == "" ? 0px : max(16px, count.preferred-width + 8px);
-                            private property <length> label-space: selected ? tab-label.preferred-width + 6px : 0px;
+                            // Side headers reserve the toolbar by using icon tabs, with accessible names.
+                            private property <length> label-space: selected && !root.side ? tab-label.preferred-width + 6px : 0px;
                             width: (root.side ? 30px : 36px) + label-space + (badge-width == 0px ? 0px : badge-width + 4px);
                             height: 28px;
+                            border-width: tab-key.has-focus && Kit.keys ? Theme.pixel * 2 : self.selected && Theme.high-contrast ? Theme.pixel : 0px; border-color: tab-key.has-focus && Kit.keys ? Theme.info : Theme.ink;
                             border-radius: 14px; background: tab-touch.pressed ? Theme.notch-ink-14
                                 : root.tab-width <= 0 && self.selected ? Theme.notch-ink-12
                                 : tab-touch.has-hover && !self.selected ? Theme.row-hover : transparent;
                             animate background { duration: Theme.reduced ? 0ms : 150ms; easing: ease-out; }
-                            transform-scale: tab-touch.pressed && !Theme.reduced ? 0.95 : 1;
-                            animate transform-scale { duration: Theme.reduced ? 0ms : 220ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
-                            SourceIcon { x: Theme.align(10px, parent.absolute-position.x);
+                            transform-scale: tab-touch.pressed && !Theme.reduced ? 0.94 : 1;
+                            animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
+                            SourceIcon { x: Theme.align(root.side ? 7px : 10px, parent.absolute-position.x);
                                 y: Theme.align(6px, parent.absolute-position.y); width: Theme.snap(16px); height: self.width;
                                 name: parent.icon; colorize: parent.selected || parent.hot ? Theme.ink : Theme.ink-2;
                                 animate colorize { duration: Theme.reduced ? 0ms : 150ms; } }
-                            tab-label := Text { x: 32px; height: 28px; vertical-alignment: center; text: parent.selected ? root.tab-names[index] : ""; color: Theme.ink; font-size: 12px; }
+                            tab-label := Text { x: 32px; height: 28px; vertical-alignment: center; text: parent.selected && !root.side ? root.tab-names[index] : ""; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 12px;
+                                opacity: parent.selected ? 1 : 0; animate opacity { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; } }
                             Rectangle { x: 30px + parent.label-space; y: 6px; height: 16px; width: parent.badge-width; border-radius: 8px;
-                                background: index == 0 && NotchData.requests.length > 0 ? Theme.warn : Theme.notch-ink-14;
-                                count := Text { x: Theme.align(4px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y) + Theme.notch-badge-y; height: Theme.snap(16px); text: index == 0 && NotchData.requests.length > 0 ? NotchData.requests.length : index == 1 && NotchData.session-count > 0 ? NotchData.session-count : "";
-                                    color: index == 0 ? Theme.notch-bg : root.tab == index || tab-touch.has-hover ? Theme.ink : Theme.ink-2; font-family: Theme.num; font-size: Theme.snap(10px); font-weight: Theme.notch-badge-weight; vertical-alignment: center; }
+                                background: self.urgent ? Theme.warn : Theme.notch-ink-14;
+                                // Requests are news; the number of sessions is only a number.
+                                private property <bool> urgent: index == 1 && NotchData.pending-count + NotchData.missed-count > 0;
+                                count := Text { x: Theme.align(4px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y) + Theme.notch-badge-y; height: Theme.snap(16px); text: parent.urgent ? NotchData.pending-count + NotchData.missed-count : index == 1 && NotchData.session-count > 0 ? NotchData.session-count : "";
+                                    color: parent.urgent ? Theme.warn-ink : root.tab == index || tab-touch.has-hover ? Theme.ink : Theme.ink-2; font-family: Theme.num; font-size: Theme.snap(10px); font-weight: Theme.notch-badge-weight; vertical-alignment: center; }
                             }
                             tab-touch := TouchArea { mouse-cursor: pointer; clicked => { NotchData.focus-input(); tab-key.focus(); root.tab = index; root.tab-selected(index); } }
                             tab-key := FocusScope { width: 0px; height: 0px; key-pressed(event) => {
@@ -445,133 +462,126 @@ export component NotchWindow inherits Window {
                             accessible-action-default => { root.tab = index; root.tab-selected(index); }
                         }
                     }
-                    for icon[index] in ["refresh-usage", "dnd", "open-panel"] : Rectangle {
-                        private property <bool> hot: icon-touch.has-hover || icon-key.has-focus;
+                    for icon[index] in ["refresh-usage", "dnd", "settings"] : Rectangle {
+                        // Only Usage and DeskTime have something to refresh, and Controls to edit.
+                        private property <bool> edits: index == 0 && root.tab == 4;
+                        private property <bool> offered: index != 0 || root.tab == 2 || root.tab == 3 || self.edits;
+                        private property <bool> ready: index != 0 || self.edits || (self.offered && !(root.tab == 3 ? NotchData.desk-loading : NotchData.refreshing));
+                        function press() { if self.edits { controls-pane.edit(); } else if index == 0 { root.refresh-usage(); } else if index == 1 { root.toggle-dnd(); } else { root.open-panel(); } }
+                        visible: self.offered;
+                        private property <bool> hot: icon-touch.has-hover || (icon-key.has-focus && Kit.keys);
                         changed hot => { if self.hot { root.tip-index = index; } else if root.tip-index == index { root.tip-index = -1; } }
-                        border-width: icon-key.has-focus ? Theme.pixel * 2 : 0px; border-color: Theme.ink-3;
+                        border-width: icon-key.has-focus && Kit.keys ? Theme.pixel * 2 : 0px; border-color: Theme.info;
                         x: header.icons-x + index * (header.icon-width + 4px); y: 2px; width: header.icon-width; height: 28px; border-radius: 14px;
                         background: icon-touch.pressed ? Theme.row : icon-touch.has-hover ? Theme.row-hover : Theme.row-hover.transparentize(1);
                         animate background { duration: Theme.reduced ? 0ms : 150ms; }
-                        // Press bounce from old-nubi motion.js pressable(): 0.95 on press, springs back on release.
-                        transform-scale: icon-touch.pressed && !Theme.reduced ? 0.95 : 1;
-                        animate transform-scale { duration: Theme.reduced ? 0ms : 220ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
-                        SourceIcon { x: Theme.snap((parent.width - 15px) / 2); y: Theme.snap(6.5px); width: Theme.snap(15px); height: Theme.snap(15px); name: icon;
-                            artwork: index == 0 ? "notch-refresh-usage" : index == 1 ? NotchData.dnd ? "notch-dnd-on" : "notch-dnd" : "notch-open-panel";
+                        transform-scale: icon-touch.pressed && !Theme.reduced ? 0.9 : 1;
+                        animate transform-scale { duration: Theme.reduced ? 0ms : 260ms; easing: Kit.settle; }
+                        if index == 0 && root.tab == 4 : Glyph { x: Theme.snap((parent.width - 15px) / 2); y: Theme.snap(6.5px); width: 15px; height: 15px; name: ControlsData.editing ? "check" : "edit"; stroke-width: 1.8px; ink: icon-touch.has-hover || ControlsData.editing ? Theme.ink : Theme.ink-2; }
+                        SourceIcon { visible: !parent.edits; x: Theme.snap((parent.width - 15px) / 2); y: Theme.snap(6.5px); width: Theme.snap(15px); height: Theme.snap(15px); name: icon;
+                            artwork: index == 0 ? "notch-refresh-usage" : index == 1 ? NotchData.dnd ? "notch-dnd-on" : "notch-dnd" : "settings";
                             colorize: index == 1 && NotchData.dnd ? Theme.warn : icon-touch.has-hover ? Theme.ink : Theme.ink-2;
                             animate colorize { duration: Theme.reduced ? 0ms : 150ms; }
                             spinning: index == 0 && (root.tab == 3 ? NotchData.desk-loading : NotchData.refreshing);
                             spin-angle: root.refresh-phase * 360deg; }
-                        icon-touch := TouchArea { enabled: index != 0 || !(root.tab == 3 ? NotchData.desk-loading : NotchData.refreshing); mouse-cursor: pointer; clicked => {
+                        // A version that waits to be installed.
+                        if index == 2 && NotchData.update-version != "" : Rectangle { x: parent.width - 9px; y: 4px; width: 6px; height: 6px; border-radius: 3px; background: Theme.info; }
+                        icon-touch := TouchArea { enabled: parent.ready; mouse-cursor: pointer; clicked => {
                             NotchData.focus-input(); icon-key.focus();
-                            if index == 0 { root.refresh-usage(); } else if index == 1 { root.toggle-dnd(); } else { root.open-panel(); }
+                            parent.press();
                         } }
-                        icon-key := FocusScope { width: 0px; height: 0px; enabled: index != 0 || !(root.tab == 3 ? NotchData.desk-loading : NotchData.refreshing); key-pressed(event) => { if event.text == " " || event.text == "\n" {
-                            if index == 0 { root.refresh-usage(); } else if index == 1 { root.toggle-dnd(); } else { root.open-panel(); } return accept; } return reject; } }
-                        accessible-role: button; accessible-label: index == 0 ? root.tab == 3 ? "Refresh DeskTime" : "Refresh usage now" : index == 1 ? "Do not disturb" : "Open Nubi window";
-                        accessible-enabled: index != 0 || !(root.tab == 3 ? NotchData.desk-loading : NotchData.refreshing);
+                        icon-key := FocusScope { width: 0px; height: 0px; enabled: parent.ready; key-pressed(event) => { if event.text == " " || event.text == "\n" { parent.press(); return accept; } return reject; } }
+                        accessible-role: button; accessible-label: self.edits ? ControlsData.editing ? "Done editing controls" : "Edit controls" : index == 0 ? root.tab == 3 ? "Refresh DeskTime" : "Refresh usage now" : index == 1 ? "Do not disturb" : "Open Nubi window";
+                        accessible-description: index == 2 && NotchData.update-version != "" ? "Nubi " + NotchData.update-version + " is available" : "";
+                        accessible-enabled: self.ready;
                         accessible-checkable: index == 1; accessible-checked: index == 1 && NotchData.dnd;
-                        accessible-action-default => { if index == 0 { root.refresh-usage(); } else if index == 1 { root.toggle-dnd(); } else { root.open-panel(); } }
+                        accessible-action-default => { self.press(); }
                     }
                 }
                 viewport := Flickable {
                     private property <length> focus-position: NotchData.focus-y;
+                    private property <length> ahead: max(40px, min(96px, self.height - 24px));
                     changed focus-position => {
-                        if focus-position < self.absolute-position.y { self.content-y = min(0px, self.content-y + self.absolute-position.y - focus-position); }
-                        else if focus-position + 40px > self.absolute-position.y + self.height { self.content-y = max(min(0px,self.height - self.content-height), self.content-y - (focus-position + 40px - self.absolute-position.y - self.height)); }
+                        // Part of the item before and after stays in view: a hidden item cannot take the focus, so Tab would skip it.
+                        if focus-position - 24px < self.absolute-position.y { self.content-y = min(0px, self.content-y + self.absolute-position.y - focus-position + 24px); }
+                        else if focus-position + self.ahead > self.absolute-position.y + self.height { self.content-y = max(min(0px,self.height - self.content-height), self.content-y - (focus-position + self.ahead - self.absolute-position.y - self.height)); }
                     }
-                    x: 12px; y: 52px + (1 - root.pane-p) * 6px; width: root.open-width - 24px;
+                    x: 12px; y: root.up ? 16px : 52px + (1 - root.pane-p) * 6px; width: root.open-width - 24px;
                     // The transport circle touches the Flickable clip. Include existing bottom
                     // padding in that clip so fractional DPI rounding cannot crop its edge.
-                    height: max(0px, root.open-height - 52px - (root.tab == 5 ? 0px : 16px));
-                    // Rows carry their own staggered fade; fading the whole viewport too would
-                    // nest a second full-size offscreen layer per frame.
-                    opacity: root.tab >= 2 ? root.pane-p : 1;
+                    height: max(0px, root.open-height - 52px - (root.tab == 5 && !root.up ? 0px : 16px));
+                    opacity: root.pane-p;
                     // Bound wrapped editors to the visible pane, not their unwrapped preferred width.
                     content-width: self.width;
-                    content-height: root.tab == 0 ? root.requests-content-height : root.tab == 1 ? sessions-layout.preferred-height : root.tab == 2 ? root.usage-content-height : root.tab == 4 ? controls-pane.content-height : root.tab == 5 ? music-pane.content-height + 6px : NotchData.desk-sections.length == 0 ? root.desk-empty-height : NotchData.desk-height;
+                    content-height: root.tab == 1 ? root.sessions-content-height : root.tab == 2 ? root.usage-content-height : root.tab == 4 ? controls-pane.content-height : root.tab == 5 ? music-pane.content-height + 6px : root.tab == 6 ? tools-pane.content-height : Theme.space + (NotchData.desk-sections.length == 0 ? root.desk-empty-height : NotchData.desk-height);
                     interactive: root.menu-key == "" && !(root.tab == 4 && ControlsData.editing);
-                    requests-layout := VerticalLayout { visible: root.tab == 0; width: parent.width; spacing: Theme.space;
-                        for request[index] in NotchData.requests : RequestCard { request: request; opacity: root.row-rise(index); }
-                    }
-                    update-card := UpdateCard { visible: root.tab == 0 && NotchData.update.id != "";
-                        y: requests-layout.preferred-height + (NotchData.requests.length == 0 ? 0px : Theme.space);
-                        width: parent.width;
-                    }
-                    if root.tab == 0 && NotchData.requests.length == 0 && NotchData.update.id == "" : Text { x: Theme.align(0px, parent.absolute-position.x); y: Theme.align(18px, parent.absolute-position.y); width: parent.width; text: "Nothing is waiting for you"; color: Theme.ink-3; font-size: 12px; horizontal-alignment: center; }
-                    sessions-layout := VerticalLayout { visible: root.tab == 1; spacing: 0px;
-                        for session[index] in NotchData.sessions : LiveSessionRow { session: session; side: root.side; phase: root.equalizer-phase; opacity: root.row-rise(index); }
-                    }
-                    if root.tab == 1 && NotchData.sessions.length == 0 : Text { x: Theme.align(0px, parent.absolute-position.x); y: Theme.align(18px, parent.absolute-position.y); width: parent.width; text: "No sessions yet. Start Claude Code or Codex."; color: Theme.ink-3; font-size: 12px; horizontal-alignment: center; }
-                    usage-pane := Rectangle { visible: root.tab == 2;
-                        usage-horizontal := HorizontalLayout { visible: !root.side; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 8px;
-                            for provider in NotchData.providers : UsageCard { provider: provider; }
+                    // Preserve native file drags and text selection; the wheel still scrolls Tools.
+                    mouse-drag-pan-enabled: root.tab != 6;
+                    sessions-pane := SessionsPane { visible: root.tab == 1; live: root.tab == 1 && root.view-mode == 3; side: root.side; up: root.up; x: 0px; y: 0px; width: parent.width; height: self.content-height; }
+                    usage-pane := Rectangle { visible: root.tab == 2; x: 10px; y: Theme.space; width: parent.width - 20px; height: parent.height - Theme.space;
+                        usage-horizontal := HorizontalLayout { visible: !root.side; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 33px;
+                            for provider in NotchData.providers : UsageBlock { provider: provider; }
                         }
-                        usage-vertical := VerticalLayout { visible: root.side; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 8px;
-                            for provider in NotchData.providers : UsageCard { provider: provider; }
+                        if !root.side && NotchData.providers.length == 2 : Divider { vertical: true; x: Theme.snap(parent.width / 2); y: 0px; width: Theme.pixel; height: usage-horizontal.height; }
+                        usage-vertical := VerticalLayout { visible: root.side; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 16px;
+                            for provider[index] in NotchData.providers : VerticalLayout { spacing: 16px;
+                                if index > 0 : Divider { }
+                                UsageBlock { provider: provider; }
+                            }
                         }
                     }
-                    controls-pane := ControlsPane { visible: root.tab == 4; x: 0px; y: 6px; width: parent.width; height: self.content-height; }
+                    controls-pane := ControlsPane { visible: root.tab == 4; side: root.side; x: 0px; y: 6px; width: parent.width; height: self.content-height; }
                     music-pane := MusicPane { visible: root.tab == 5; side: root.side; x: 0px; y: 6px; width: parent.width; height: self.content-height; }
-                    desk-pane := Rectangle { visible: root.tab == 3;
-                        for section in NotchData.desk-sections : Rectangle {
-                            x: section.column * (parent.width + 8px) / max(1,section.columns); y: section.y;
-                            width: (parent.width - (max(1,section.columns) - 1) * 8px) / max(1,section.columns); height: section.height;
-                            border-radius: 16px; background: Theme.row; opacity: NotchData.desk-loading ? 0.72 : 1;
-                            Text { visible: section.view != "day"; x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(16px, parent.absolute-position.y); text: section.title; color: Theme.ink; font-family: Theme.semibold; font-weight: Theme.notch-title-weight; }
-                            Text { visible: section.view != "day"; x: Theme.align(120px, parent.absolute-position.x); y: Theme.align(16px, parent.absolute-position.y); width: parent.width - 136px; text: section.note; color: Theme.ink-3; font-size: Theme.snap(11px); horizontal-alignment: right; }
-                            Text { x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(section.view == "day" ? 16px : 40px, parent.absolute-position.y); text: section.big; color: section.over ? Theme.ok : Theme.ink; font-family: Theme.num; font-size: section.view == "day" ? 28px : 22px; font-weight: 600; }
-                            Text { x: Theme.align(parent.width / 2, parent.absolute-position.x); y: Theme.align(section.view == "day" ? 24px : 48px, parent.absolute-position.y); text: section.caption; color: Theme.ink-2; font-size: Theme.snap(12px); font-weight: Theme.notch-body-weight; }
-                            Rectangle { x: 16px; y: section.view == "day" ? 56px : 78px; width: parent.width - 32px; height: 6px; border-radius: 3px; background: Theme.notch-ink-12;
-                                Rectangle { x: 0px; y: 0px; width: Theme.snap(parent.width * section.percent / 100); height: parent.height; border-radius: 3px; background: Theme.ok; }
-                                if section.pace >= 0 : Rectangle { x: Theme.snap(parent.width * section.pace / 100); y: -3px; width: Theme.snap(2px); height: 12px; border-radius: 1px; background: Theme.ink-2; }
-                            }
-                            for row[index] in section.rows : Rectangle {
-                                private property <bool> day: section.view == "day";
-                                x: 16px + mod(index,section.row-columns) * (parent.width - 20px) / section.row-columns;
-                                y: (day ? 78px : 96px) + floor(index / section.row-columns) * section.row-height;
-                                width: (parent.width - 32px - (section.row-columns - 1) * 12px) / section.row-columns; height: section.row-height;
-                                Text { x: Theme.align(0px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y); text: row.label; color: parent.day ? Theme.ink-3 : Theme.ink-2; font-size: parent.day ? 11px : 12px; }
-                                Text { x: Theme.align(parent.day ? 0px : parent.width / 2, parent.absolute-position.x); y: Theme.align(parent.day ? 15px : 0px, parent.absolute-position.y); width: parent.day ? parent.width : parent.width / 2; text: row.value;
-                                    horizontal-alignment: parent.day ? left : right; color: row.tone == "pos" ? Theme.ok : row.tone == "neg" ? Theme.bad : Theme.ink; font-family: Theme.num; font-size: parent.day ? 13px : 12px; font-weight: 600; }
-                                Text { x: Theme.align(0px, parent.absolute-position.x); y: Theme.align(parent.day ? 32px : 17px, parent.absolute-position.y); width: parent.width; text: row.note; color: Theme.ink-3; font-size: Theme.snap(11px); horizontal-alignment: parent.day ? left : right; overflow: elide; }
-                            }
-                        }
-                        desk-empty := DeskEmptyCard { x: 0px; y: 0px; visible: NotchData.desk-sections.length == 0; width: parent.width; }
+                    tools-pane := ToolsPane { visible: root.tab == 6; side: root.side; up: root.up; width: parent.width; height: self.content-height; }
+                    desk-pane := Rectangle { visible: root.tab == 3; x: 10px; y: Theme.space; width: parent.width - 20px; height: parent.height - Theme.space;
+                        for section in NotchData.desk-sections : DeskBlock { section: section;
+                            private property <length> span: (parent.width - (max(1, section.columns) - 1) * 33px) / max(1, section.columns);
+                            x: section.column * (self.span + 33px); y: section.y; width: self.span; height: section.height; }
+                        desk-empty := DeskEmpty { x: 0px; y: 0px; visible: NotchData.desk-sections.length == 0; width: parent.width; }
                     }
                 }
+                // What cannot be read yet cannot be meant: a request that opens by itself ignores a click
+                // that was already on its way.
+                if root.content-opacity < 0.95 || (root.landing && root.tab == 1) : TouchArea { x: viewport.x; y: viewport.y; width: viewport.width; height: viewport.height; }
                 NotchTip { x: 16px; y: clamp(NotchData.detail-y - open-body.absolute-position.y + 6px, 12px, max(12px, parent.height - self.height - 16px));
-                    text: NotchData.detail-tip; active: root.tab == 0 && root.menu-key == "" && NotchData.detail-tip != ""; }
-                Hint { x: root.tip-index >= 3 ? 12px + root.tab-tip-x : max(12px, root.open-width - self.width - 16px);
-                    y: root.tip-index >= 3 ? 42px : root.side ? 66px : 40px;
-                    active: root.tip-index >= 0 && root.menu-key == ""; text: root.tip-index >= 3 ? root.tab-names[root.tip-index - 3] : root.tip-index == 0 ? (root.tab == 3 ? "Refresh DeskTime now" : "Refresh usage now") : root.tip-index == 1 ? "Do not disturb" : "Open Nubi window"; }
-                if NotchData.request-error != "" : Text { x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(parent.height - 18px, parent.absolute-position.y); width: parent.width - 32px; text: NotchData.request-error; color: Theme.notch-bad; font-size: Theme.snap(11px); overflow: elide; accessible-live-region: polite; }
-                if NotchData.refresh-error != "" : Text { x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(parent.height - 18px, parent.absolute-position.y); width: parent.width - 32px; text: NotchData.refresh-error; color: Theme.warn; font-size: Theme.snap(11px); overflow: elide; accessible-live-region: polite; }
+                    text: NotchData.detail-tip; active: root.listing && root.menu-key == "" && NotchData.detail-tip != ""; }
+                // Hints of the request buttons, above them so no button is covered. Tools draws its own.
+                Hint { private property <length> over: Kit.tip-y - open-body.absolute-position.y - self.height - 2px;
+                    x: clamp(Kit.tip-x - open-body.absolute-position.x, 12px, max(12px, root.open-width - self.width - 12px));
+                    y: max(8px, self.over);
+                    text: Kit.tip; active: root.listing && root.menu-key == "" && Kit.tip != ""; }
+                Hint { x: root.tip-index >= 3 ? 12px + min(root.tab-tip-x, root.open-width - self.width - 24px) : max(12px, root.open-width - self.width - 16px);
+                    y: root.up ? parent.height - 42px - self.height : 42px;
+                    active: root.tip-index >= 0 && root.menu-key == ""; text: root.tip-index >= 3 ? root.tab-names[root.tip-index - 3] : root.tip-index == 0 ? (root.tab != 4 ? "Check again now" : ControlsData.editing ? "Done" : "Add, move or resize controls") : root.tip-index == 1 ? (NotchData.dnd ? "Alerts are off. Click to turn on" : "Turn alerts off") : NotchData.update-version != "" ? "Nubi " + NotchData.update-version + " is available. See About" : "Nubi settings and history"; }
+                // A session already says it in its own words.
+                if NotchData.request-error != "" && !(root.tab == 1 && NotchData.detail.error == NotchData.request-error) : Text { x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(root.up ? 3px : parent.height - 18px, parent.absolute-position.y); width: parent.width - 32px; text: NotchData.request-error; color: Theme.notch-bad; font-size: Theme.snap(11px); overflow: elide; accessible-live-region: polite; }
+                if NotchData.refresh-error != "" : Text { x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(root.up ? 3px : parent.height - 18px, parent.absolute-position.y); width: parent.width - 32px; text: NotchData.refresh-error; color: Theme.warn; font-size: Theme.snap(11px); overflow: elide; accessible-live-region: polite; }
                 Rectangle { visible: root.menu-key != ""; x: 0px; y: 0px; width: parent.width; height: parent.height;
                     TouchArea { clicked => { NotchData.close-menu(); } }
-                    session-menu := Rectangle { x: parent.width - self.width - 12px; y: 44px;
+                    session-menu := Rectangle { x: parent.width - self.width - 12px; y: root.up ? max(8px, parent.height - 44px - self.height) : 44px;
                         // Keep the existing 280px cap; menu labels and confirmation text set the width.
                         width: min(280px, parent.width - 24px, root.confirmation == 0 ? menu-list.preferred-width + 16px : max(confirm-title.preferred-width, root.confirmation-fit, confirm-buttons.preferred-width) + 32px);
                         height: (root.confirmation == 0 ? menu-list.preferred-height + 16px : confirm-content.height + 32px) + (root.menu-error == "" ? 0px : menu-error.preferred-height + 8px);
-                        border-radius: 12px; background: Theme.notch-bg; border-width: Theme.pixel; border-color: Theme.line;
+                        border-radius: 16px; background: Theme.card; border-width: Theme.pixel; border-color: Theme.line-2;
                         menu-list := VerticalLayout { visible: root.confirmation == 0; x: 8px; y: 8px; width: parent.width - 16px; height: self.preferred-height; spacing: 0px;
-                            for label[index] in ["Jump", "New terminal", root.compact-queued ? "Cancel queued compact" : "Compact context", "Close"] : Rectangle { preferred-width: menu-label.preferred-width + 24px; height: 36px; border-radius: 8px;
+                            for label[index] in ["Open terminal", "New terminal in this folder", root.compact-queued ? "Do not compact" : "Compact conversation" + (root.menu-size == "" ? "" : ", " + root.menu-size), "Close session"] : Rectangle { preferred-width: menu-label.preferred-width + 24px; height: 36px; border-radius: 10px;
                                 background: root.menu-index == index || item-touch.has-hover ? Theme.row-hover : transparent;
-                                menu-label := Text { x: Theme.align(12px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y); height: Theme.snap(36px); text: label; color: index == 3 ? Theme.bad : Theme.ink; vertical-alignment: center; }
+                                menu-label := Text { x: Theme.align(12px, parent.absolute-position.x); y: Theme.align(0px, parent.absolute-position.y); height: Theme.snap(36px); text: label; color: index == 3 ? Theme.notch-bad : Theme.ink; vertical-alignment: center; }
                                 item-touch := TouchArea { enabled: !root.menu-busy; mouse-cursor: pointer; clicked => { root.menu-select(index); } }
                                 accessible-role: button; accessible-label: label;
                             }
                         }
                         confirm-content := Rectangle { visible: root.confirmation != 0; x: 16px; y: 16px; width: parent.width - 32px; height: confirm-buttons.y + confirm-buttons.height;
-                            confirm-title := Text { text: root.confirmation == 1 ? "Close this session?" : "Compact context?"; color: Theme.ink; font-family: Theme.semibold; font-weight: Theme.notch-title-weight; }
-                            confirm-body := Text { y: Theme.align(30px, parent.absolute-position.y); width: parent.width; text: root.confirmation-message;
-                                wrap: word-wrap; color: Theme.ink-2; font-size: Theme.snap(12px); font-weight: Theme.notch-body-weight; }
-                            confirm-buttons := HorizontalLayout { y: 30px + confirm-body.preferred-height + 16px; height: 28px; spacing: 8px;
+                            confirm-title := Text { x: 0px; y: 0px; text: root.confirmation == 1 ? "Close this session?" : "Compact this conversation?"; color: Theme.ink; font-family: Theme.semibold; font-weight: Theme.notch-title-weight; }
+                            confirm-body := Text { x: 0px; y: Theme.align(30px, parent.absolute-position.y); width: parent.width; text: root.confirmation-message;
+                                wrap: word-wrap; color: Theme.ink-2; font-size: Theme.snap(12px); }
+                            confirm-buttons := HorizontalLayout { x: 0px; y: 30px + confirm-body.preferred-height + 16px; width: self.preferred-width; height: 32px; spacing: 6px;
                                 NotchButton { text: "Cancel"; primary: root.menu-index == 0; clicked => { NotchData.close-menu(); } }
-                                NotchButton { text: root.confirmation == 1 ? "Close session" : "Queue compact"; enabled: !root.menu-busy; primary: root.menu-index == 1;
+                                NotchButton { text: root.confirmation == 1 ? "Close session" : "Compact when idle"; enabled: !root.menu-busy; primary: root.menu-index == 1;
                                     clicked => { NotchData.session-action(root.menu-key, root.confirmation == 1 ? "close" : "compact"); } }
                             }
                         }
-                        menu-error := Text { visible: root.menu-error != ""; x: Theme.align(8px, parent.absolute-position.x); y: Theme.align(parent.height - self.preferred-height - 8px, parent.absolute-position.y); width: parent.width - 16px; text: root.menu-error; color: Theme.bad; font-size: Theme.snap(11px); overflow: elide; }
+                        menu-error := Text { visible: root.menu-error != ""; x: Theme.align(8px, parent.absolute-position.x); y: Theme.align(parent.height - self.preferred-height - 8px, parent.absolute-position.y); width: parent.width - 16px; text: root.menu-error; color: Theme.notch-bad; font-size: Theme.snap(11px); overflow: elide; }
                     }
                 }
             }

@@ -61,6 +61,9 @@ pub fn start(app: impl Host) {
                 let st = app.shared();
                 let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
                 let (u, n): (Usage, i64) = crate::usage::apply(p, out, g.usage.get(p));
+                if u.status == "ok" {
+                    g.pace.note(p, &u.windows, crate::state::now_ms());
+                }
                 g.usage.insert(p.to_string(), u);
                 // Claude's API is only a fallback now: ask it at most every 30 minutes.
                 let n = if p == "claude" {

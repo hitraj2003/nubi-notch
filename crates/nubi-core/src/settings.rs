@@ -32,6 +32,10 @@ pub struct Settings {
     pub dnd_hotkey: String,
     /// Opens the Claude/Codex launcher for the focused File Explorer folder. Empty = off.
     pub launch_hotkey: String,
+    /// Opens the Agents window from any app. Empty = off.
+    pub agents_hotkey: String,
+    /// The Agents window stays above other windows.
+    pub agents_on_top: bool,
     pub launcher_enabled: bool,
     /// Quiet hours, local hour 0-23. Both set = active.
     pub quiet_start: Option<u8>,
@@ -56,10 +60,25 @@ pub struct Settings {
     pub notch_theme: String,
     /// Accent for the same surfaces (same values as `accent`).
     pub notch_accent: String,
+    /// What the notch, its messages and the Agents window are made of:
+    /// "ember" | "graphite" | "black" | "follow" | "fade" | "clear" | "acrylic" | "mica" | "color"
+    pub notch_surface: String,
+    /// How solid a see-through surface is, in percent (68 to 94).
+    pub notch_solid: u8,
+    /// The color of the surface "color", as "#rrggbb".
+    pub notch_own: String,
     /// Fades only, no springs (also on when Windows asks for less motion).
     pub reduce_motion: bool,
     /// Music tab: look up synced lyrics on lrclib.net (sends the song title, artist, album and length).
     pub lyrics_online: bool,
+    /// Tools, Keep awake: stop the PC from sleeping while an agent is working. The screen may turn off.
+    pub awake_with_agents: bool,
+    /// Say when an agent looks stuck.
+    pub warn_stuck: bool,
+    /// Say when the five-hour limit will not last.
+    pub warn_limit: bool,
+    /// One card with what happened while the person was away.
+    pub away_card: bool,
     pub desktime_enabled: bool,
     /// Shows the DeskTime tab in the notch and runs the dashboard reads.
     pub desktime_tab: bool,
@@ -105,6 +124,8 @@ impl Default for Settings {
             taskbar_side: "right".into(),
             dnd_hotkey: "ctrl+alt+d".into(),
             launch_hotkey: "ctrl+shift+t".into(),
+            agents_hotkey: "ctrl+alt+a".into(),
+            agents_on_top: false,
             launcher_enabled: true,
             quiet_start: None,
             quiet_end: None,
@@ -120,8 +141,15 @@ impl Default for Settings {
             accent: "yellow".into(),
             notch_theme: "dark".into(),
             notch_accent: "yellow".into(),
+            notch_surface: "ember".into(),
+            notch_solid: 76,
+            notch_own: "#2f6f62".into(),
             reduce_motion: false,
             lyrics_online: true,
+            awake_with_agents: false,
+            warn_stuck: true,
+            warn_limit: true,
+            away_card: true,
             desktime_enabled: false,
             desktime_tab: true,
             daily_target: "08:30".into(),

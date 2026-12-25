@@ -3,7 +3,8 @@
 export struct MediaLine { at: float, text: string }
 
 // Sound output panel rows, filled by src/media/output.rs.
-export struct OutputDevice { id: string, name: string, default: bool }
+// name: what people say ("Speakers", "WH-1000XM5"); detail: the rest of the Windows name.
+export struct OutputDevice { id: string, name: string, detail: string, icon: string, default: bool }
 // volume: 0..100.
 export struct OutputApp { name: string, volume: float, muted: bool }
 
@@ -14,7 +15,10 @@ export global MediaData {
     in-out property <string> artist;
     in-out property <string> app;
     in-out property <bool> playing;
+    // The cover at 132, 96 and 72px, already sharp and rounded.
     in-out property <image> art;
+    in-out property <image> art-side;
+    in-out property <image> art-small;
     in-out property <bool> has-art;
     // Seconds.
     in-out property <float> position;
@@ -30,11 +34,15 @@ export global MediaData {
     callback next();
     callback previous();
     callback seek(float);
-    // Sound output panel: takes the lyrics slot. Tab 0 output devices, 1 per-app volume.
+    // Sound output panel: takes the lyrics slot. Output devices, then per-app volume.
     in-out property <bool> show-output: false;
-    in-out property <int> output-tab: 0;
     in-out property <[OutputDevice]> devices: [];
     in-out property <[OutputApp]> apps: [];
+    // Name of the output in use, and of the one a click switches to (empty when there is no other).
+    in-out property <string> device;
+    in-out property <string> device-icon: "airplay";
+    in-out property <string> next-device;
+    callback use-next-device();
     callback open-sound-output();
     callback set-default-device(string);
     // Opens Windows sound settings.
