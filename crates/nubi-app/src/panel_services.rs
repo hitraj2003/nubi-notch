@@ -59,7 +59,7 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
                 let host=services.host.clone();let weak=weak.clone();
                 services.runtime.spawn(async move{let result=crate::updater::check_update(host).await;let _=weak.upgrade_in_event_loop(move|panel|{panel.global::<PanelData>().set_busy(false);panel.set_status(result.unwrap_or_else(|e|e).into());});});Ok(())
             },
-            "release-notes"=>nubi_core::report::open_release_link(format!("https://github.com/hitraj2003/nubi/releases/tag/v{}",env!("CARGO_PKG_VERSION"))),
+            "release-notes"=>nubi_core::report::open_release_link(format!("https://github.com/hitraj2003/nubi-notch/releases/tag/v{}",env!("CARGO_PKG_VERSION"))),
             "release-link"=>nubi_core::report::open_release_link(key.to_string()),
             "releases"=>{
                 if data.get_release_loading(){return;}data.set_release_loading(true);
@@ -84,7 +84,7 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
             },
             "report-draft"=>{if let Ok(Value::Object(fields))=serde_json::from_str(&key){let mut state=owner.borrow_mut();state.report.extend(fields);state.sync_report();data.set_report_fields(true);data.set_report_status("Check the draft, then open it on GitHub.".into());}Ok(())},
             "open-report"=>{nubi_core::report::open_report(owner.borrow().report.clone());data.set_report_open(false);Ok(())},
-            "extension-download"=>open("https://github.com/hitraj2003/nubi/releases/latest/download/nubi-desktime-extension.zip"),
+            "extension-download"=>open("https://github.com/hitraj2003/nubi-notch/releases/latest/download/nubi-desktime-extension.zip"),
             "extension-folder"=>{
                 let folder=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("desktime-extension"))).filter(|p|p.is_dir()).or_else(||{let p=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension");p.is_dir().then_some(p)});
                 folder.ok_or("The extension folder is missing. Download the extension and unzip it.".into()).and_then(|path|open(&path.to_string_lossy()))

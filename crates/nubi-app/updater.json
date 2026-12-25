@@ -5,7 +5,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk5RTMzRkI4NUJDNjVBMUUKUldRZVdzWmJ1RC9qbWRIMG5xOTlvRVd4WVgwR0xERGdwMFJsQkx0YVg0RDNTdTRncHhJOEw3cncK",
       "endpoints": [
-        "https://github.com/hitraj2003/nubi/releases/latest/download/latest.json"
+        "https://github.com/hitraj2003/nubi-notch/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

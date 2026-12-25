@@ -29,7 +29,7 @@ try {
         platforms = @{
             'windows-x86_64' = @{
                 signature = (Get-Content -LiteralPath "$candidate.sig" -Raw).Trim()
-                url = "https://github.com/hitraj2003/nubi/releases/download/v$version/$name"
+                url = "https://github.com/hitraj2003/nubi-notch/releases/download/v$version/$name"
             }
         }
     }

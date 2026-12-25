@@ -1,5 +1,7 @@
 # Slint notch and panel parity spike
 
+This is the first prototype of the native app, kept as a record. The app itself is in `crates/nubi-app`.
+
 The owner's current target is visual and interaction parity with production HTML,
 not the older toolkit gate below. The port is incomplete; see
 [PARITY.md](PARITY.md) for scope and remaining differences. Reference-left PNGs

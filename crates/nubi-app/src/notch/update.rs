@@ -38,7 +38,7 @@ pub(crate) fn connect_update(ui: &NotchWindow, host: NativeHost, runtime: tokio:
 }
 
 fn release_url(version: &str) -> String {
-    format!("https://github.com/hitraj2003/nubi/releases/tag/v{version}")
+    format!("https://github.com/hitraj2003/nubi-notch/releases/tag/v{version}")
 }
 
 impl Notch {
@@ -124,7 +124,7 @@ mod tests {
     fn release_link_uses_the_offered_version() {
         assert_eq!(
             super::release_url("9.9.9-dev"),
-            "https://github.com/hitraj2003/nubi/releases/tag/v9.9.9-dev"
+            "https://github.com/hitraj2003/nubi-notch/releases/tag/v9.9.9-dev"
         );
     }
 }

@@ -57,7 +57,7 @@ $("install").addEventListener("click", async () => {
   catch (error) { if (notice?.id === id) { $("message").textContent = String(error); $("install").disabled = false; } }
 });
 $("release-notes").addEventListener("click", () => {
-  if (notice) invoke("open_release_link", { url: "https://github.com/hitraj2003/nubi/releases/tag/v" + notice.version }).catch(() => {});
+  if (notice) invoke("open_release_link", { url: "https://github.com/hitraj2003/nubi-notch/releases/tag/v" + notice.version }).catch(() => {});
 });
 // Subscribe before the initial read so a late-loading notification cannot miss its state.
 listen("update_notice", event => render(event.payload)).then(() => invoke("get_update_notice")).then(render).catch(() => {});

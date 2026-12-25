@@ -798,8 +798,8 @@ fn render_matrix(
     panel.global::<PanelData>().set_release_loading(false);
     panel.global::<PanelData>().set_release_status("".into());
     panel.global::<PanelData>().set_releases(settings::model(crate::panel_services::release_rows(&json!([
-        {"version":"0.1.3","current":true,"date":"2026-11-20","notes":"https://github.com/hitraj2003/nubi/releases/tag/v0.1.3"},
-        {"version":"0.1.2","current":false,"date":"2026-11-19","notes":"https://github.com/hitraj2003/nubi/releases/tag/v0.1.2","download":"https://github.com/hitraj2003/nubi/releases/download/v0.1.2/nubi.exe"}
+        {"version":"0.1.3","current":true,"date":"2026-11-20","notes":"https://github.com/hitraj2003/nubi-notch/releases/tag/v0.1.3"},
+        {"version":"0.1.2","current":false,"date":"2026-11-19","notes":"https://github.com/hitraj2003/nubi-notch/releases/tag/v0.1.2","download":"https://github.com/hitraj2003/nubi-notch/releases/download/v0.1.2/nubi.exe"}
     ]))));
     let folder = std::env::var_os("NUBI_PANEL_RENDER_DIR")
         .map(std::path::PathBuf::from)

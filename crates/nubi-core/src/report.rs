@@ -6,7 +6,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const REPO: &str = "hitraj2003/nubi";
+const REPO: &str = "hitraj2003/nubi-notch";
 const NO_WINDOW: u32 = 0x0800_0000;
 /// GitHub drops very long "new issue" URLs; stay under this.
 const MAX_URL: usize = 7_500;
@@ -78,12 +78,11 @@ pub async fn draft_report(agent: String, text: String, context: Value) -> Result
 fn draft(agent: &str, text: &str, context: &Value) -> Result<Value, String> {
     let prompt = format!(
         "You fill in a bug report form for Nubi, a Windows app that shows Claude Code and Codex \
-         sessions, approvals and usage in a notch, floating ring or taskbar strip.\n\
+         sessions, approvals and usage in a notch at the screen edge.\n\
          User's description:\n{text}\n\nApp facts:\n{context}\n\n\
          Reply with only one JSON object, no code fence, with these string keys:\n\
          \"what-happened\", \"expected\", \"steps\" (numbered lines), \
-         \"area\" (one of: Notch; Toast (notification pill and request cards); Floating ring or its tooltip; \
-         Taskbar strip; Settings panel; Approvals (Allow / Deny); Claude questions; Usage numbers; Sounds; \
+         \"area\" (one of: Notch; Toast (notification pill and request cards); Settings panel; Approvals (Allow / Deny); Claude questions; Usage numbers; Sounds; \
          Updates or installer; Hooks or status line in Claude Code / Codex; Other), \
          \"provider\" (Claude Code, Codex, Both or Not related to an agent), \
          \"frequency\" (Every time, Sometimes or Once). Write plain, short sentences. \

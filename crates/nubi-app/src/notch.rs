@@ -396,7 +396,7 @@ impl Notch {
         let weak = ui.as_weak();
         data.on_desk_action(move |action| {
             if action == "extension_download" {
-                let _ = std::process::Command::new("explorer").arg("https://github.com/hitraj2003/nubi/releases/latest/download/nubi-desktime-extension.zip").spawn();
+                let _ = std::process::Command::new("explorer").arg("https://github.com/hitraj2003/nubi-notch/releases/latest/download/nubi-desktime-extension.zip").spawn();
             } else {
                 host.desktime.lock().unwrap_or_else(|error| error.into_inner()).error = Some("DeskTime integration is unavailable in this native build.".into());
                 if let Some(ui) = weak.upgrade() { ui.global::<NotchData>().set_desk_message("DeskTime integration is unavailable in this native build.".into()); }

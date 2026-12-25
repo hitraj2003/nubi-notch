@@ -94,7 +94,7 @@ fn from_record(record: Record) -> Lyrics {
 pub fn fetch(query: &Query) -> Lyrics {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(8))
-        .user_agent(concat!("Nubi/", env!("CARGO_PKG_VERSION"), " (https://github.com/hitraj2003/nubi)"))
+        .user_agent(concat!("Nubi/", env!("CARGO_PKG_VERSION"), " (https://github.com/hitraj2003/nubi-notch)"))
         .build();
     let mut exact = agent
         .get("https://lrclib.net/api/get")
