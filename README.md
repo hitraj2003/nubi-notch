@@ -16,6 +16,7 @@ without leaving the window you are in.
 
 [**Download for Windows**](https://github.com/hitraj2003/nubi-notch/releases/latest) ·
 [What it does](#what-it-does) ·
+[What may come next](#what-may-come-next) ·
 [Questions](#questions) ·
 [Report a problem](https://github.com/hitraj2003/nubi-notch/issues/new/choose)
 
@@ -98,6 +99,28 @@ Settings > General.
 
 You can change all three in Settings.
 
+## What may come next
+
+These are ideas we are working towards. They have no dates, and some may change or be dropped.
+
+**For your agents**
+
+- **Nubi on your phone**: see your agents, reply, pick answers and check usage from iPhone or Android.
+- **Daily work summary**: what your agents did today, ready to read or share.
+
+**For your work day**
+
+- **Slack and Gmail**: a short to-do list, meeting alerts and what still waits for you.
+
+**For the notch**
+
+- **Follows you**: the notch and its windows open on the screen you are using.
+- **Quick launch**: your own apps as tiles in Controls.
+- **Better lyrics**: lyrics that stay in time with music videos that have a long intro or outro.
+- **Lighter**: a smaller download that uses less memory.
+
+Is something missing? [Suggest a feature](https://github.com/hitraj2003/nubi-notch/issues/new?template=feature_request.yml).
+
 ## Questions
 
 ### Does Nubi work with both Claude Code and Codex?
@@ -108,8 +131,8 @@ work for Claude Code only, because Codex has no documented way to answer them fr
 ### Does Nubi send my code or prompts anywhere?
 
 No. Sessions, clipboard history and notes stay on your PC. Nubi goes online to read your usage from
-Anthropic and OpenAI, to look for updates on GitHub, to find song lyrics on lrclib.net, and to read
-DeskTime if you connect it. You can turn off lyrics and automatic downloads. If you use AI to fill in
+Anthropic and OpenAI, to look for updates on GitHub, and to find song lyrics on lrclib.net. You can
+turn off lyrics and automatic downloads. If you use AI to fill in
 a bug report, your description goes to your own Claude or Codex.
 
 ### Where do the usage numbers come from?
@@ -159,7 +182,6 @@ nubi.exe --diag                        # usage and connection status, no tokens
 | `crates/nubi-app` | The app: notch, Agents window, settings, updater ([notes](crates/nubi-app/README.md)) |
 | `crates/nubi-core` | Sessions, usage, settings and the pipe |
 | `crates/nubi-hook` | The small helper that Claude Code and Codex call |
-| `extension/desktime-connect` | Browser extension for the optional DeskTime tab |
 | `ui`, `spikes` | The earlier web version and prototype, kept for the tests that compare with them |
 
 <details>
