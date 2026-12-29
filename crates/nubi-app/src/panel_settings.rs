@@ -76,9 +76,6 @@ impl Draft {
         } else {
             values.push(item);
         }
-        if key == "dt_views" && values.is_empty() {
-            return Err("Pick at least one DeskTime section".into());
-        }
         self.edit(key, json!(values));
         Ok(())
     }
@@ -115,8 +112,11 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
     if settings.quiet_start.is_some_and(|v| v > 23) || settings.quiet_end.is_some_and(|v| v > 23) {
         return Err("Pick quiet hours between 00:00 and 23:59".into());
     }
-    crate::tray::parse_shortcuts(settings)?;
-    nubi_core::desktime::validate_settings(settings)
+    let at = &settings.daily_at;
+    if !at.is_empty() && (at.len() != 5 || chrono::NaiveTime::parse_from_str(at, "%H:%M").is_err()) {
+        return Err("Pick a time from 00:00 to 23:59".into());
+    }
+    crate::tray::parse_shortcuts(settings).map(|_| ())
 }
 
 pub struct Spec {
@@ -189,24 +189,20 @@ const ACCENTS: &[(&str, &str)] = &[
     ("violet", "Violet"),
     ("black", "Ink"),
 ];
-const PERIOD: &[(&str, &str)] = &[
-    ("target", "Target"),
-    ("todate", "To date"),
-    ("balance", "Ahead or behind"),
-    ("eod", "At end of day"),
-    ("late", "Can be late by"),
-];
 pub const SPECS: &[Spec] = &[
     field!(0,"providers","Show","","","select", &[("both","Claude and Codex"),("claude","Claude"),("codex","Codex")]),
     field!(0,"auto_start","Open Nubi when I sign in","","","bool", &[]),
     field!(0,"auto_update","Download updates for me","Nubi asks before it installs","","bool", &[]),
     field!(0,"agents_hotkey","Open the Agents window","What each terminal is doing, in a window of its own","","shortcut", &[]),
+    field!(0,"notch_hotkey","Open the notch","Press the same keys again to close it","","shortcut", &[]),
     field!(0,"launch_hotkey","Open Claude or Codex in a folder","Press the keys while a folder is open","","shortcut", &[]),
     // Pane -1: a value without a row of its own; another row shows and edits it.
     field!(-1,"launcher_enabled","","","","bool", &[]),
     field!(-1,"monitor","","","","monitor", &[]),
     field!(-1,"quiet_end","","","","hour", &[]),
     field!(1,"edge","Where the notch sits","Click a side of the screen","Notch","place", &[("top","Top"),("right","Right"),("left","Left"),("bottom","Bottom")]),
+    field!(1,"follow_screen","Follow the screen I'm using","The notch, its messages and Nubi's windows","","bool", &[]),
+    field!(1,"apps_follow","Open new windows there too","Windows of other apps","","bool", &[]),
     field!(1,"notch_on_hover","Shrink to a thin line when I'm not using it","","","bool", &[]),
     field!(1,"notch_theme","Look","","","theme", THEMES),
     field!(1,"notch_surface","Surface","For the notch, its messages and the Agents window","","surface", crate::surface::SURFACES),
@@ -229,20 +225,8 @@ pub const SPECS: &[Spec] = &[
     field!(4,"warn_stuck","Tell me when an agent seems stuck","The same step keeps failing, or nothing happens for a while","","bool", &[]),
     field!(4,"warn_limit","Tell me when a limit will not last","","","bool", &[]),
     field!(4,"away_card","Sum up what I missed","When you unlock the PC or come back to it","","bool", &[]),
-    field!(5,"dt_views","Sections","Which cards appear in the notch's DeskTime tab","Notch tab","multi", &[("day","Today"),("week","Week"),("month","Month")]),
-    field!(5,"dt_rows_day","Today rows","Values shown on the Today card","","multi", &[("done","Done"),("finish","Finish at"),("target","Target"),("late","Can be late by"),("nonprod","Non-productive")]),
-    field!(5,"dt_rows_week","Week rows","Values shown on the Week card","","multi", PERIOD),
-    field!(5,"dt_rows_month","Month rows","Values shown on the Month card","","multi", PERIOD),
-    field!(5,"dt_notes","Descriptions","Small grey line under each value, like “48% of target”","","bool", &[]),
-    field!(5,"dt_glance","Show in the closed notch","A short DeskTime line next to the rings, at the top edge","","bool", &[]),
-    field!(5,"dt_glance_kind","Closed notch shows","","","select", &[("left","Time left today"),("done","Done / target")]),
-    field!(5,"dt_alert_target","Target reached alert","A notification when today's productive target is reached","","bool", &[]),
-    field!(5,"daily_target","Daily target","Hours to work on a normal day","Work schedule","time", &[]),
-    field!(5,"end_of_day","End of day","Used to project where you will end up today","","time", &[]),
-    field!(5,"start_of_day","Start of day","Optional. Lets the month view show a latest arrival time.","","time", &[]),
-    field!(5,"work_days","Work days","Days that count towards your target","","multi", &[("1","Mon"),("2","Tue"),("3","Wed"),("4","Thu"),("5","Fri"),("6","Sat"),("0","Sun")]),
-    field!(5,"holidays","Holidays","These days do not count towards your target","Days off","dates", &[]),
-    field!(5,"half_days","Half days","These days count for half your normal target","","dates", &[]),
+    field!(4,"daily_at","Daily summary at","Nubi shows what you did, and you choose what goes in","","clock", &[]),
+    field!(4,"remember_day","Remember my day for the summary","Kept on this PC for 90 days","","bool", &[]),
 ];
 pub fn text(value: &Value) -> String {
     value.as_str().map(str::to_owned).unwrap_or_else(|| {
@@ -257,9 +241,10 @@ pub fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(rows)).into()
 }
 /// A row that means nothing with the other choices takes no space.
-pub fn offered(key: &str, draft: &Draft) -> bool {
+pub fn offered(key: &str, draft: &Draft, screens: usize) -> bool {
     let surface = text(&draft.value("notch_surface"));
     match key {
+        "follow_screen" | "apps_follow" => screens > 1,
         "notch_own" => surface == "color",
         "notch_solid" => matches!(surface.as_str(), "fade" | "clear" | "acrylic"),
         _ => true,
@@ -285,9 +270,12 @@ pub fn row(spec: &Spec, draft: &Draft, monitors: &[String]) -> PanelField {
         // A screen that is gone puts the notch on the first one.
         let saved = draft.value("monitor").as_u64().unwrap_or(0) as usize;
         let here = if saved < monitors.len() { saved } else { 0 };
+        // With a notch that follows, only the side is left to pick: one picture stands for every screen.
+        let follows = draft.value("follow_screen") == true;
         monitors
             .iter()
             .enumerate()
+            .filter(|(index, _)| !follows || *index == here)
             .map(|(index, name)| FieldChoice {
                 value: index.to_string().into(),
                 label: name.as_str().into(),
@@ -344,6 +332,7 @@ pub fn row(spec: &Spec, draft: &Draft, monitors: &[String]) -> PanelField {
         value: string.clone().into(),
         checked: match spec.kind {
             "hour" => quiet_on,
+            "clock" => !string.is_empty(),
             "shortcut" => !string.is_empty() && (spec.key != "launch_hotkey" || draft.value("launcher_enabled") == true),
             _ => value.as_bool().unwrap_or(false),
         },
@@ -359,7 +348,6 @@ pub fn row(spec: &Spec, draft: &Draft, monitors: &[String]) -> PanelField {
         end_minute,
         enabled: match spec.key {
             "toast_when_fullscreen" => draft.value("notifications_inside_notch") != true,
-            "dt_glance_kind" => draft.value("dt_glance") == true,
             _ => true,
         },
         error: SharedString::default(),
@@ -388,36 +376,25 @@ mod tests {
         draft.edit_text("notifications_inside_notch", "true").unwrap();
         let mut concurrent = original.clone();
         concurrent.notch_along = 0.73;
-        concurrent.day_targets.insert(1, "06:25".into());
-        concurrent.desktime_enabled = true;
         concurrent.launch_hotkey = "ctrl+shift+y".into();
         let merged = draft.merged(&concurrent).unwrap();
         assert!(!merged.sounds);
         assert!(merged.notifications_inside_notch);
         assert_eq!(merged.notch_along, 0.73);
-        assert_eq!(merged.day_targets[&1], "06:25");
-        assert!(merged.desktime_enabled);
         assert_eq!(merged.launch_hotkey, "ctrl+shift+y");
         draft.rebase(&concurrent);
         assert_eq!(draft.value("launch_hotkey"), "ctrl+shift+y");
         assert!(draft.dirty());
     }
     #[test]
-    fn validates_time_dates_shortcuts_and_last_desktime_section() {
+    fn validates_numbers_and_shortcuts() {
         let mut draft = Draft::new(&Settings::default());
-        draft.edit_text("daily_target", "00:00").unwrap();
+        draft.edit("takeover_secs", json!(1));
         assert!(draft.merged(&Settings::default()).is_err());
-        draft.edit_text("daily_target", "07:35").unwrap();
+        draft.edit("takeover_secs", json!(30));
         draft.edit_text("launch_hotkey", "ctrl+alt+d").unwrap();
         assert!(draft.merged(&Settings::default()).is_err());
         draft.edit_text("launch_hotkey", "ctrl+shift+y").unwrap();
         assert!(draft.merged(&Settings::default()).is_ok());
-        assert!(draft.date("holidays", "2027-02-29", false).is_err());
-        draft.date("holidays", "2028-02-29", false).unwrap();
-        assert!(draft.date("holidays", "2028-02-29", false).is_err());
-        draft.choice("dt_views", "day").unwrap();
-        draft.choice("dt_views", "week").unwrap();
-        assert!(draft.choice("dt_views", "month").is_err());
-        assert_eq!(draft.value("dt_views"), json!(["month"]));
     }
 }

@@ -41,9 +41,10 @@ impl Presence {
 
 /// "Used up at about 4:10 PM, 50 min before it resets."
 fn limit_words(out: i64, resets_at: i64) -> String {
+    let out = crate::notch::models::rough(out);
     let at = DateTime::from_timestamp(out, 0).map(|at| crate::tools::time_of_day(at.with_timezone(&Local))).unwrap_or_default();
     let early = nubi_core::work::duration((resets_at - out).max(0) as u64 * 1000);
-    format!("At this pace it is used up at {at}, {early} before it resets.")
+    format!("At this pace it is used up around {at}, {early} before it resets.")
 }
 
 pub fn start(host: NativeHost) {

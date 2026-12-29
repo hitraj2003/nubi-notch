@@ -3,10 +3,11 @@ import { Theme } from "theme.slint";
 import { ToolsData, MonitorRow, ShelfRow, ClipboardRow } from "tools-data.slint";
 import { NotchData } from "notch-data.slint";
 import { Hint } from "parity-widgets.slint";
+import { DailyData, DailyRow } from "daily.slint";
 import { Kit, Glyph, Press, Round, Chip, Switcher, Glide, Quiet, Dial, Wheel, Strip, Fade, PadKey } from "kit.slint";
 
 // Text entry shared by every tool: keeps the notch open while typing and scrolls to the caret.
-component Entry inherits Rectangle {
+export component Entry inherits Rectangle {
     in property <string> label;
     in property <string> placeholder;
     in property <bool> multiline;
@@ -23,6 +24,7 @@ component Entry inherits Rectangle {
     changed caught => { if root.caught != "" { root.text = root.fresh ? root.caught : root.text + root.caught; ToolsData.typed = ""; root.focus-end(); root.edited(root.text); } }
     out property <bool> focused: editor.has-focus;
     callback edited(string);
+    callback moved(length); // The caret, inside the text.
     callback accepted();
     callback escaped() -> bool;
     // Left and right, before the caret gets them.
@@ -45,7 +47,7 @@ component Entry inherits Rectangle {
             if (event.text == Key.LeftArrow || event.text == Key.RightArrow) && root.stepped(event.text == Key.LeftArrow ? -1 : 1) { return accept; }
             return reject; }
         changed has-focus => { ToolsData.editing = self.has-focus && root.holds; if self.has-focus { NotchData.focus-y = self.absolute-position.y; NotchData.focus-input(); } }
-        cursor-position-changed(position) => { if self.has-focus { NotchData.focus-y = self.absolute-position.y + position.y; } }
+        cursor-position-changed(position) => { if self.has-focus { NotchData.focus-y = self.absolute-position.y + position.y; root.moved(position.y); } }
         accessible-label: root.label;
     }
 }
@@ -124,9 +126,7 @@ component Words inherits Rectangle {
         }
     }
     } // The keys.
-    // Words fade out where more follow.
-    if root.offset < -1px : Fade { x: 0px; y: 0px; width: 48px; height: 100%; }
-    if root.offset + row.preferred-width > root.width + 1px : Fade { x: parent.width - 48px; y: 0px; width: 48px; height: 100%; right: true; }
+    // Where more words follow, the row is only cut (owner): letters do not fade, and a cover shows as a box.
 }
 
 component Gap inherits Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; }
@@ -423,16 +423,103 @@ component Monitor inherits VerticalLayout {
         for reading[index] in ToolsData.monitor-rows : Stat { x: mod(index, root.across) * (grid.width + 12px) / root.across; y: floor(index / root.across) * 108px; width: (grid.width + 12px) / root.across - 12px; about: reading; index: index; history: index == 0 ? ToolsData.cpu-history : ToolsData.memory-history; } }
 }
 
+// One kind of work of the day. Ticked: it goes into the summary.
+component DailyTick inherits Press {
+    in property <DailyRow> line;
+    callback seen(length, length);
+    height: words.preferred-height; border-radius: 12px; shrink: 0.99;
+    label: (root.line.kind == "" ? "" : root.line.kind + ": ") + root.line.text + (root.line.state == "" ? "" : ", " + root.line.state) + (root.line.detail == "" ? "" : ", " + root.line.detail);
+    checkable: true; checked: root.line.ticked; accessible-role: checkbox;
+    clicked => { DailyData.tick(root.line.id); }
+    changed focused => { if root.focused { root.seen(root.absolute-position.y, root.height); } }
+    Rectangle { x: 8px; y: 9px; width: 16px; height: 16px; border-radius: 5px; // Its row is the target.
+        background: root.line.ticked ? Theme.notch-action : transparent; border-width: root.line.ticked && !Theme.high-contrast ? 0px : 1.5px; border-color: Theme.ink-2;
+        if root.line.ticked : Glyph { x: 2px; y: 2px; width: 12px; height: 12px; name: "check"; ink: Theme.notch-action-ink; }
+    }
+    words := VerticalLayout { x: 34px; y: 0px; width: parent.width - 42px; height: self.preferred-height; padding-top: 8px; padding-bottom: 8px; spacing: 1px;
+        if root.line.kind != "" : Text { text: root.line.kind; color: root.line.ticked ? Theme.ink : Theme.ink-2; font-weight: 600; font-size: 13px; }
+        Text { text: root.line.text; color: root.line.ticked ? Theme.ink : Theme.ink-2; font-size: 13px; overflow: elide; min-width: 0px; }
+        if root.line.detail != "" || root.line.state != "" : Text { text: root.line.state + (root.line.state != "" && root.line.detail != "" ? ", " : "") + root.line.detail; font-size: 12px; overflow: elide; min-width: 0px;
+            color: root.line.state == "Failed" ? Theme.notch-bad : root.line.state != "" ? Theme.warn : Theme.ink-2; }
+    }
+}
+
+// The day, read, ticked and written up in the notch. The Nubi window has the rest: your style, earlier texts, whose work.
+component Daily inherits Rectangle {
+    in property <bool> side;
+    // The button that was pressed is gone: keys go back to the view.
+    callback done();
+    private property <bool> open: DailyData.stage == "brief";
+    private property <bool> loading: DailyData.stage == "loading";
+    height: root.open ? day.preferred-height : root.side ? words.preferred-height + 44px : 68px; min-width: 0px; preferred-width: 0px; // On a narrow edge the button goes below.
+    init => { DailyData.entered(); }
+    words := VerticalLayout { visible: !root.open; x: 4px; y: root.side ? 2px : (parent.height - self.height) / 2; width: parent.width - (root.side ? 8px : go.width + 20px); height: self.preferred-height; spacing: 3px;
+        Text { text: DailyData.stage == "empty" ? "Nothing to sum up yet" : "What did you do today?"; color: Theme.ink; font-family: Theme.semibold; font-size: 17px; font-weight: 600; min-width: 0px; overflow: elide; }
+        Text { text: root.loading ? "Reading your day…" : DailyData.stage == "empty" ? "Work with Claude, Codex or git shows up here." : "Your work with Claude, Codex and git, ready to sum up."; color: Theme.ink-2; font-family: Theme.font; font-size: 13px; wrap: word-wrap; min-width: 0px; preferred-width: 0px; }
+    }
+    go := Chip { visible: !root.open; enabled: !root.open && !root.loading; x: root.side ? 4px : parent.width - self.width - 4px; y: root.side ? parent.height - self.height : (parent.height - self.height) / 2; width: self.preferred-width;
+        strong: true; text: DailyData.stage == "empty" ? "Look again" : "Show today"; clicked => { root.done(); DailyData.show-today(); } }
+    day := VerticalLayout { visible: root.open; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 8px;
+        // Only the day scrolls. The rows below it stay in sight (stated maximum).
+        if root.open : scroll := Flickable { height: min(lines.preferred-height, root.side ? 400px : 300px); content-width: self.width; content-height: lines.preferred-height; mouse-drag-pan-enabled: false;
+            function reveal(y: length, size: length) {
+                if y < self.absolute-position.y { self.content-y = min(0px, self.content-y + self.absolute-position.y - y); }
+                else if y + size > self.absolute-position.y + self.height { self.content-y -= y + size - self.absolute-position.y - self.height; }
+            }
+            // A new text is at the top: show it, but not away from someone who is typing.
+            property <int> texts: DailyData.places;
+            changed texts => { if !ToolsData.editing { self.content-y = 0px; } }
+            lines := VerticalLayout { width: scroll.width; alignment: start; spacing: 4px;
+                if DailyData.written : Rectangle { height: field.height + 24px; border-radius: Kit.card; background: Theme.ctl-tile;
+                    property <string> fresh: DailyData.text;
+                    changed fresh => { if field.text != self.fresh { field.text = self.fresh; } }
+                    field := Entry { x: 14px; y: 12px; width: parent.width - 28px; multiline: true; label: "Your summary"; text: DailyData.text; holds: false; edited(value) => { DailyData.edited(value); }
+                        moved(y) => { scroll.reveal(self.absolute-position.y + y, 20px); } }
+                }
+                for group in DailyData.groups : VerticalLayout {
+                    HorizontalLayout { padding-left: 8px; Quiet { height: 24px; vertical-alignment: center; font-weight: 600; text: group.name; overflow: elide; } }
+                    for line in group.rows : DailyTick { line: line; seen(y, size) => { scroll.reveal(y, size); } }
+                }
+            }
+        }
+        if root.open && DailyData.written : HorizontalLayout { height: 32px; spacing: 6px; alignment: start;
+            for change in root.side ? [{ key: "shorter", name: "Shorter" }, { key: "longer", name: "Longer" }] : [{ key: "shorter", name: "Shorter" }, { key: "longer", name: "Longer" }, { key: "formal", name: "Formal" }, { key: "casual", name: "Casual" }] :
+                Chip { text: change.name; enabled: !DailyData.writing && DailyData.writer != ""; clicked => { DailyData.rewrite(change.key); } }
+            Chip { text: ToolsData.copied == "daily" ? "Copied" : "Copy"; label: "Copy the summary"; clicked => { ToolsData.copy-text("daily", DailyData.text); } }
+        }
+        if root.open : Rectangle { height: 36px; border-radius: 12px; background: Theme.ctl-tile; // One line to type in.
+            TouchArea { mouse-cursor: MouseCursor.text; clicked => { more.take-focus(); } }
+            Glyph { x: 11px; y: 11px; width: 14px; height: 14px; name: "plus"; ink: Theme.ink-2; }
+            more := Entry { x: 34px; y: (parent.height - self.height) / 2; width: parent.width - 46px; label: "Add a line"; placeholder: "Add a line"; accepted => { if self.text != "" { DailyData.add(self.text); self.text = ""; } } }
+        }
+        if root.open && DailyData.error != "" : Text { text: DailyData.error; color: Theme.notch-bad; font-size: 12px; wrap: word-wrap; preferred-width: 0px; accessible-role: text; accessible-live-region: polite; }
+        // How the next summary is written. Two rows on a narrow edge.
+        if root.open && DailyData.writer != "" : VerticalLayout { spacing: 6px;
+            for from in root.side ? [0, 3] : [0] : HorizontalLayout { height: 32px; spacing: 6px; alignment: start;
+                for at in root.side && from == 0 ? 3 : DailyData.formats.length - from : Chip { text: DailyData.formats[from + at]; label: self.text + " format";
+                    checked: DailyData.format == from + at; clicked => { DailyData.pick-format(from + at); } } }
+        }
+        if root.open : HorizontalLayout { height: 32px; spacing: 8px;
+            Switcher { width: root.side ? 128px : 160px; names: ["Short", "Long"]; current: DailyData.length; chosen(index) => { DailyData.length = index; } }
+            Rectangle { horizontal-stretch: 1; }
+            Round { glyph: "out"; ink: Theme.ink-2; label: "Open in the Nubi window"; hint: "Open in the Nubi window"; clicked => { ToolsData.open-daily(); } }
+            Chip { strong: true; enabled: !DailyData.writing && DailyData.any-ticked;
+                text: DailyData.writing ? "Writing…" : DailyData.writer == "" ? "Make a list" : DailyData.error != "" ? "Try again" : DailyData.written ? "Write again" : "Write summary";
+                clicked => { if DailyData.writer == "" { DailyData.make-list(); } else { DailyData.write(); } } }
+        }
+    }
+}
+
 export component ToolsPane inherits Rectangle {
     in property <bool> side;
     in property <bool> up; // The notch hangs from the bottom edge and grows upward.
     private property <int> tool: ToolsData.selected;
     private property <length> from; // Where the next view comes from.
-    private property <int> current: root.tool == 2 ? 2 + ToolsData.clock-mode : [0, 6, 2, 9, 10, 5, 8, 11, 1, 7][root.tool];
+    private property <int> current: root.tool == 2 ? 2 + ToolsData.clock-mode : [0, 7, 2, 10, 11, 5, 9, 12, 1, 8, 6][root.tool];
     // Fixed, so a running clock does not rebuild the row: that would drop the keyboard focus and a half-done click every second.
     private property <[Word]> words: [
         { tool: 0, mode: 0, name: "Clipboard" }, { tool: 8, mode: 0, name: "Shelf" }, { tool: 2, mode: 0, name: "Timer" }, { tool: 2, mode: 1, name: "Stopwatch" }, { tool: 2, mode: 2, name: "Focus" },
-        { tool: 5, mode: 0, name: "Note" }, { tool: 1, mode: 0, name: "Calculator" }, { tool: 9, mode: 0, name: "Converter" }, { tool: 6, mode: 0, name: "Colors" },
+        { tool: 5, mode: 0, name: "Note" }, { tool: 10, mode: 0, name: "Daily summary" }, { tool: 1, mode: 0, name: "Calculator" }, { tool: 9, mode: 0, name: "Converter" }, { tool: 6, mode: 0, name: "Colors" },
         { tool: 3, mode: 0, name: "Keep awake" }, { tool: 4, mode: 0, name: "Auto-lock" }, { tool: 7, mode: 0, name: "System" }];
     function go(index: int) {
         if index == root.current { return; }
@@ -479,6 +566,7 @@ export component ToolsPane inherits Rectangle {
         if root.tool == 7 : Glide { from: root.from; Monitor { side: root.side; } }
         if root.tool == 8 : Glide { from: root.from; Shelf { } }
         if root.tool == 9 : Glide { from: root.from; Converter { side: root.side; } }
+        if root.tool == 10 : Glide { from: root.from; Daily { side: root.side; done => { anchor.focus(); } } }
         if root.up : Rectangle { height: 10px; }
         if root.up : Words { words: root.words; current: root.current; chosen(index) => { root.go(index); } }
     }

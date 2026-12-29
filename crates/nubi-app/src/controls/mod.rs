@@ -2,11 +2,18 @@
 //! sound output name, brightness, laptop battery and Energy saver state (`sys`). Stage D: the
 //! toggles read and switch Windows (`sys::toggles`). See docs/plans/2026-11-29-controls-native.md.
 mod actions;
+mod apps;
 mod layout;
 #[cfg(test)]
 mod tests;
 pub(crate) mod sys;
 pub use sys::Com;
+
+/// The same on this thread, and without a word in the log: an address can name an account.
+#[cfg(not(test))]
+pub(crate) fn open_quietly(uri: &str) -> bool {
+    actions::open(uri)
+}
 
 /// Opens a URI such as `ms-settings:sound` with its registered handler.
 /// On a thread of its own: Windows can handle messages of this app before it returns, in the middle of a click.
@@ -91,7 +98,11 @@ pub struct Controls {
     /// Taps Windows has not confirmed yet: the chosen state and when it was tapped.
     pending: BTreeMap<&'static str, (bool, Instant)>,
     /// Why the last tap on a tile did nothing, shown for a while or until the next tap on it.
-    failed: BTreeMap<&'static str, (String, Instant)>,
+    failed: BTreeMap<String, (String, Instant)>,
+    /// The person's own apps and their pictures, in the order they came. One that is removed stays here
+    /// until Nubi closes, so it can be added again and no other tile changes its row.
+    apps: Vec<(String, slint::Image)>,
+    app_events: std::sync::mpsc::Sender<apps::Event>,
     /// Layouts before each change of this edit, newest last.
     history: Vec<Layout>,
     toggle_commands: std::sync::mpsc::Sender<toggles::Command>,
@@ -104,15 +115,28 @@ pub struct Controls {
     commands: std::sync::mpsc::Sender<sys::Command>,
     /// The open list ("wifi", "bt" or "output") and the tile it hangs under.
     list: (&'static str, String),
-    poll: Option<slint::Timer>,
+    news: News,
+}
+
+/// What the workers send: only changes.
+struct News {
+    states: std::sync::mpsc::Receiver<sys::State>,
+    toggles: std::sync::mpsc::Receiver<toggles::State>,
+    apps: std::sync::mpsc::Receiver<apps::Event>,
 }
 
 impl Controls {
     pub fn connect(ui: &NotchWindow) -> Rc<RefCell<Self>> {
         let sys::Sys { commands, states } = sys::start();
         let toggles::Toggles { commands: toggle_commands, states: toggle_states } = toggles::start();
+        let (app_events, app_found) = std::sync::mpsc::channel();
+        let layout = layout::load(sys::power::read().0.is_some());
+        let own: Vec<String> = layout.items.iter().filter(|item| apps::parts(&item.id).is_some()).map(|item| item.id.clone()).collect();
+        apps::icons(own.clone(), app_events.clone());
         let this = Rc::new(RefCell::new(Self {
-            layout: layout::load(sys::power::read().0.is_some()),
+            layout,
+            apps: own.into_iter().map(|id| (id, Default::default())).collect(),
+            app_events,
             preview: None,
             levels: Levels { values: [("bri", 0.), ("vol", 0.)].into(), muted: false },
             toggles: BTreeMap::new(),
@@ -126,7 +150,7 @@ impl Controls {
             system: sys::State::default(),
             commands,
             list: Default::default(),
-            poll: None,
+            news: News { states, toggles: toggle_states, apps: app_found },
         }));
         let data = ui.global::<ControlsData>();
         data.set_tiles(this.borrow().tiles.clone().into());
@@ -160,6 +184,13 @@ impl Controls {
         let weak = ui.as_weak();
         data.on_toggle(move |id| {
             let Some(ui) = weak.upgrade() else { return };
+            if apps::parts(&id).is_some() {
+                let mut this = owner.borrow_mut();
+                this.failed.remove(id.as_str());
+                apps::open(id.into(), this.app_events.clone());
+                this.update(&ui);
+                return;
+            }
             // Other tabs' callbacks run here, so Controls must not stay borrowed.
             if let Some(tool) = tool(&id) {
                 ui.global::<ToolsData>().set_selected(tool);
@@ -245,6 +276,12 @@ impl Controls {
             this.layout.add(&id);
             true
         });
+        let owner = this.clone();
+        let weak = ui.as_weak();
+        data.on_pick_app(move || {
+            let window = weak.upgrade().and_then(|ui| crate::ui::hwnd(ui.window()));
+            apps::pick(window, owner.borrow().app_events.clone());
+        });
         on!(on_reset, |this| {
             this.layout = Layout::starter(this.system.battery.is_some());
             true
@@ -287,28 +324,30 @@ impl Controls {
             this.history.clear();
             false
         });
-        // Apply what the worker reads from Windows (it sends only changes).
-        let timer = slint::Timer::default();
-        let owner = this.clone();
-        let weak = ui.as_weak();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), move || {
-            let (Some(ui), Ok(mut this)) = (weak.upgrade(), owner.try_borrow_mut()) else { return };
-            let mut changed = this.follow(&ui);
-            if let Some(latest) = states.try_iter().last() {
-                this.apply(latest);
-                changed = true;
-            }
-            for state in toggle_states.try_iter() {
-                this.apply_toggles(state);
-                changed = true;
-            }
-            if changed {
-                this.update(&ui);
-            }
-        });
-        this.borrow_mut().poll = Some(timer);
         this.borrow().update(ui);
         this
+    }
+
+    /// From the main loop: shows what the workers read from Windows.
+    pub fn poll(&mut self, ui: &NotchWindow) {
+        let mut changed = self.follow(ui);
+        if let Some(latest) = self.news.states.try_iter().last() {
+            self.apply(latest);
+            changed = true;
+        }
+        let toggles: Vec<_> = self.news.toggles.try_iter().collect();
+        for state in toggles {
+            self.apply_toggles(state);
+            changed = true;
+        }
+        let apps: Vec<_> = self.news.apps.try_iter().collect();
+        for event in apps {
+            self.app(event);
+            changed = true;
+        }
+        if changed {
+            self.update(ui);
+        }
     }
 
     fn apply(&mut self, state: sys::State) {
@@ -320,6 +359,33 @@ impl Controls {
         }
         self.levels.muted = state.muted;
         self.system = state;
+    }
+
+    fn app(&mut self, event: apps::Event) {
+        match event {
+            apps::Event::Picked(id) => {
+                if !self.apps.iter().any(|(known, _)| *known == id) {
+                    self.apps.push((id.clone(), Default::default()));
+                    apps::icons(vec![id.clone()], self.app_events.clone());
+                }
+                let before = self.layout.clone();
+                self.layout.add(&id);
+                if before != self.layout {
+                    self.history.push(before);
+                    if let Err(error) = layout::save(&self.layout) {
+                        eprintln!("[nubi] controls layout not saved: {error}");
+                    }
+                }
+            }
+            apps::Event::Icon(id, icon) => {
+                if let Some((_, picture)) = self.apps.iter_mut().find(|(known, _)| *known == id) {
+                    *picture = apps::image(&icon);
+                }
+            }
+            apps::Event::Failed(id) => {
+                self.failed.insert(id, ("Did not open".into(), Instant::now()));
+            }
+        }
     }
 
     fn open_list(&mut self, kind: &'static str, tile: &str) {
@@ -373,7 +439,7 @@ impl Controls {
     fn apply_toggles(&mut self, state: toggles::State) {
         for (id, reason) in state.failed {
             self.pending.remove(id);
-            self.failed.insert(id, (reason, Instant::now()));
+            self.failed.insert(id.into(), (reason, Instant::now()));
         }
         // The real state takes over as soon as it matches the tap.
         self.pending.retain(|id, (on, _)| state.toggles.get(id).is_some_and(|toggle| toggle.on != *on));
@@ -410,6 +476,7 @@ impl Controls {
             "wifi" if on => self.system.network.clone().unwrap_or_else(|| "Not connected".into()),
             "bt" if on => self.system.bluetooth.clone().unwrap_or_else(state),
             "micmute" => if on { "Muted" } else { "Others can hear you" }.into(),
+            _ if apps::parts(id).is_some() => "Open".into(),
             _ if actions::is_action(id) || tool(id).is_some() => action_sub(id).into(),
             _ => state(),
         }
@@ -421,6 +488,7 @@ impl Controls {
         let note = self.toggles.get(id).and_then(|toggle| toggle.note.as_deref()).unwrap_or_default();
         if let Some((reason, _)) = self.failed.get(id) {
             return match reason.as_str() {
+                "Did not open" => "Windows could not open it. It may be gone from this PC",
                 "Wi-Fi is off" => "Turn on Wi-Fi first",
                 "One screen" => "Connect a second screen first",
                 "No microphone" => "Connect a microphone first",
@@ -467,6 +535,8 @@ impl Controls {
             "shot" => "Pick what to capture",
             "settings" => "Opens Windows Settings",
             "sleep" => "Puts this PC to sleep right away",
+            // A long name is cut on the tile.
+            _ if apps::parts(id).is_some() => return apps::parts(id).map(|(name, _)| format!("Opens {name}")).unwrap_or_default(),
             _ if settings_page(id).is_some() => "Changes in Windows Settings. Click to open it",
             _ => "",
         }
@@ -479,10 +549,12 @@ impl Controls {
         let folded = Layout::fold(&cells);
         // The gallery lists what can be added first; its order holds still while it is open.
         let sorted = !ui.global::<ControlsData>().get_gallery();
-        let shown = CATALOG.iter().filter(|tile| layout.items.iter().any(|item| item.id == tile.id)).count();
-        let mut slots = (0i32, (CATALOG.len() - shown) as i32);
-        for (index, tile) in CATALOG.iter().enumerate() {
-            let placed = layout.items.iter().position(|item| item.id == tile.id);
+        let own = self.apps.iter().filter_map(|(id, picture)| Some((id.as_str(), apps::parts(id)?.0, layout::tile(id)?, Some(picture))));
+        let all: Vec<_> = CATALOG.iter().map(|tile| (tile.id, tile.name, tile, None)).chain(own).collect();
+        let shown = all.iter().filter(|(id, ..)| layout.items.iter().any(|item| item.id == *id)).count();
+        let mut slots = (0i32, (all.len() - shown) as i32);
+        for (index, (id, name, tile, picture)) in all.into_iter().enumerate() {
+            let placed = layout.items.iter().position(|item| item.id == id);
             let cell = placed.map(|index| cells[index]);
             let fold = placed.map(|index| folded[index]);
             let previous = self.tiles.row_data(index);
@@ -490,17 +562,19 @@ impl Controls {
             let free = *slot;
             *slot += 1;
             let row = ControlTile {
-                id: tile.id.into(),
-                name: tile.name.into(),
+                id: id.into(),
+                name: name.into(),
+                app: picture.is_some(),
+                picture: picture.cloned().unwrap_or_default(),
                 icon: tile.icon.into(),
                 section: tile.section.into(),
                 shown: cell.is_some(),
                 toggle: tile.toggle,
-                on: self.on(tile.id),
-                available: self.available(tile.id),
-                sub: self.sub(tile.id).into(),
-                hint: self.hint(tile.id, cell.is_some_and(|cell| cell.w == 1 && cell.h == 1)).into(),
-                problem: self.failed.contains_key(tile.id),
+                on: self.on(id),
+                available: self.available(id),
+                sub: self.sub(id).into(),
+                hint: self.hint(id, cell.is_some_and(|cell| cell.w == 1 && cell.h == 1)).into(),
+                problem: self.failed.contains_key(id),
                 // A removed tile keeps its last cell so it does not fly in from the corner when re-added.
                 col: cell.map_or_else(|| previous.as_ref().map_or(0, |row| row.col), |cell| i32::from(cell.col)),
                 row: cell.map_or_else(|| previous.as_ref().map_or(0, |row| row.row), |cell| i32::from(cell.row)),
@@ -510,7 +584,7 @@ impl Controls {
                 fold_row: fold.map_or_else(|| previous.as_ref().map_or(0, |row| row.fold_row), |cell| i32::from(cell.row)),
                 fold_w: fold.map_or_else(|| previous.as_ref().map_or(1, |row| row.fold_w), |cell| i32::from(cell.w)),
                 slot: previous.as_ref().filter(|_| !sorted).map_or(free, |row| row.slot),
-                value: self.levels.values.get(tile.id).copied().unwrap_or(0.),
+                value: self.levels.values.get(id).copied().unwrap_or(0.),
             };
             if previous.as_ref() != Some(&row) {
                 if index < self.tiles.row_count() {

@@ -17,7 +17,7 @@ slint::slint! {
         default-font-family: "Segoe UI Variable Text";
         for weight[index] in [400, 500, 600] : Text {
             x: 12px; y: (8 + index * 28) * 1px; height: 24px;
-            text: "Controls   Sessions   Usage   DeskTime   Refresh";
+            text: "Controls   Sessions   Usage   Refresh";
             font-size: 12px; font-weight: weight;
             color: root.dark ? #fff : #1d1b17;
         }
@@ -285,11 +285,6 @@ fn inline_notifications_fit_every_edge_and_keep_requests_actionable() {
             queued: false,
         };
         notch.borrow_mut().update(&ui);
-        assert!(!ui.global::<NotchData>().get_desk_visible());
-        ui.set_tab(3);
-        notch.borrow_mut().update(&ui);
-        assert_eq!(ui.get_tab(), 1);
-        ui.set_desk_available(true);
         notch.borrow_mut().update(&ui);
         notch.borrow_mut().alert(toast.clone());
         let (view, shape) = notch.borrow_mut().view(&ui);
@@ -1187,7 +1182,6 @@ fn tabs_and_toolbar_deliver_the_first_click() {
     ui.set_view_mode(3);
     ui.set_opened(true);
     ui.set_open_height(240.);
-    ui.global::<NotchData>().set_desk_visible(true);
     ui.show().unwrap();
     let click = |x, y| {
         let position = slint::LogicalPosition::new(x, y);
@@ -1278,12 +1272,13 @@ fn tabs_and_toolbar_deliver_the_first_click() {
             };
             // Icon tabs widen only while selected (the label shows), so measure each
             // tab's strip position from the geometry the UI reports instead of fixed offsets.
-            let mut lefts = [0f32; 4]; // By tab; there is no tab 0.
+            let id = |place: i32| [4, 6, 1, 2][place as usize]; // Three neighbours: Tools, Sessions, Usage.
+            let mut lefts = [0f32; 4]; // By place.
             let mut selected_widths = [0f32; 4];
             ui.set_tab(4); // So that every tab below becomes the selected one.
             slint::platform::update_timers_and_animations();
             for tab in 1..4 {
-                ui.set_tab(tab);
+                ui.set_tab(id(tab));
                 slint::platform::update_timers_and_animations();
                 let _ = ui.window().take_snapshot();
                 let (left, width) = geometry.get();
@@ -1300,7 +1295,7 @@ fn tabs_and_toolbar_deliver_the_first_click() {
                 };
                 lefts[tab as usize] + extra + 15.
             };
-            ui.set_tab(1);
+            ui.set_tab(id(1));
             slint::platform::update_timers_and_animations();
             let _ = ui.window().take_snapshot();
             for (tab, current) in [(2, 1), (3, 2), (1, 3)] {
@@ -1312,10 +1307,11 @@ fn tabs_and_toolbar_deliver_the_first_click() {
                 let _ = ui.window().take_snapshot();
                 assert_eq!(
                     ui.get_tab(),
-                    tab,
+                    id(tab),
                     "first click: edge {edge}, DPI {scale}, tab {tab}"
                 );
             }
+            ui.set_tab(1); // The rest is about Sessions.
             let before = actions.get();
             click(if side { x + 299. } else { (720. + ui.get_open_width()) / 2. - 58. }, y + 28.);
             assert_eq!(
@@ -1530,8 +1526,6 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
     let settings = Settings {
-        desktime_tab: true,
-        desktime_enabled: true,
         follow_quiet_time: false,
         ..Default::default()
     };
@@ -1550,6 +1544,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
                 .get_mut(&format!("{provider}:render"))
                 .unwrap();
             session.name = name.into();
+            session.last_event_ms = stamp; // The newer one would come into view, by chance of a millisecond.
             session.state = if provider == "claude" {
                 "working"
             } else {
@@ -1583,7 +1578,6 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
         }
     });
     let ui = NotchWindow::new().unwrap();
-    ui.set_desk_available(true);
     let notch = Notch::connect(&ui, host.clone());
     ui.set_ready(true);
     ui.show().unwrap();
@@ -1693,7 +1687,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
     window.dispatch_event(WindowEvent::KeyPressed {
         text: slint::platform::Key::End.into(),
     });
-    assert_eq!(ui.get_tab(), 3);
+    assert_eq!(ui.get_tab(), 2);
     ui.global::<NotchData>()
         .invoke_session_menu("claude:render".into());
     window.dispatch_event(WindowEvent::KeyPressed {
@@ -1754,35 +1748,6 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
         state.settings.providers = "both".into();
         state.missed.clear();
     });
-    use chrono::Datelike;
-    let today = chrono::Local::now().date_naive();
-    let monday = today - chrono::Duration::days(today.weekday().num_days_from_monday().into());
-    let month_start = today.with_day(1).unwrap();
-    let month_end = (month_start + chrono::Duration::days(32))
-        .with_day(1)
-        .unwrap()
-        - chrono::Duration::days(1);
-    for (view, start, end, productive) in [
-        ("day", today, today, 310),
-        ("week", monday, monday + chrono::Duration::days(6), 1530),
-        ("month", month_start, month_end, 4000),
-    ] {
-        host.desktime.lock().unwrap().reports.insert(
-            view.into(),
-            (
-                nubi_core::desktime::Report {
-                    view: view.into(),
-                    productive_min: Some(productive),
-                    at_work_min: Some(productive + 40),
-                    range_start: start.to_string(),
-                    range_end: end.to_string(),
-                    holidays: vec![],
-                    logged_out: false,
-                },
-                stamp as i64,
-            ),
-        );
-    }
     let mut renders = 0;
     for theme in ["dark", "light"] {
         with(&host, |state| state.settings.notch_theme = theme.into());
@@ -1796,7 +1761,6 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
                     ("compact", 1, 1),
                     ("sessions", 1, 3),
                     ("usage", 2, 3),
-                    ("desktime", 3, 3),
                     ("folded", 1, 0),
                 ] {
                     ui.set_tab(tab);
@@ -1865,7 +1829,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
             }
         }
     }
-    assert_eq!(renders, 184);
+    assert_eq!(renders, 152);
     // All edges keep permission and missed-card actions inside the narrow card.
     for edge in ["left", "right", "bottom"] {
         with(&host, |state| state.settings.edge = edge.into());
@@ -1892,27 +1856,6 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
             );
             host.remove_pending(id, false);
         }
-    }
-    // DeskTime errors never leak into Usage or survive a successful refresh.
-    ui.set_tab(3);
-    host.desktime.lock().unwrap().error = Some("offline".into());
-    notch.borrow_mut().update(&ui);
-    assert!(ui
-        .global::<NotchData>()
-        .get_refresh_error()
-        .starts_with("Couldn't refresh"));
-    ui.set_tab(2);
-    ui.invoke_tab_selected(2);
-    assert!(ui.global::<NotchData>().get_refresh_error().is_empty());
-    ui.set_tab(3);
-    host.desktime.lock().unwrap().error = None;
-    notch.borrow_mut().update(&ui);
-    assert!(ui.global::<NotchData>().get_refresh_error().is_empty());
-    for (enabled, logged_out) in [(false, false), (true, true)] {
-        with(&host, |state| state.settings.desktime_enabled = enabled);
-        host.desktime.lock().unwrap().logged_out = logged_out;
-        notch.borrow_mut().update(&ui);
-        assert_eq!(ui.global::<NotchData>().get_desk_sections().row_count(), 0);
     }
     with(&host, |state| {
         state.settings.notch_accent = "blue".into();
@@ -2019,7 +1962,6 @@ fn source_fixture_typography_and_dimensions() {
         state: "Working".into(),
         ..Default::default()
     });
-    ui.global::<NotchData>().set_desk_visible(true);
     ui.on_tab_geometry(|x, width| println!("source selected tab x={x} width={width}"));
     ui.set_ready(true);
     ui.show().unwrap();
@@ -2225,23 +2167,6 @@ fn content_sized_surfaces_grow_and_shrink_without_reserved_rows() {
     assert_eq!(ui.get_alert_width(), 360.);
     data.set_alert_body("OK".into());
     assert_eq!(ui.get_alert_width(), short_alert);
-
-    data.set_desk_title("DeskTime".into());
-    data.set_desk_message("Log in to continue.".into());
-    // The message exists after a layout pass.
-    let settle = || { let _ = ui.window().take_snapshot(); };
-    settle();
-    let short_desk = ui.get_desk_empty_height();
-    assert!(short_desk < 190.);
-    data.set_desk_message("A long explanation that needs multiple lines. ".repeat(20).into());
-    settle();
-    assert!(ui.get_desk_empty_height() > short_desk);
-    data.set_desk_loading(true);
-    settle();
-    let loading = ui.get_desk_empty_height();
-    data.set_desk_message("".into());
-    settle();
-    assert_eq!(ui.get_desk_empty_height(), loading, "hidden message must take no space");
 
     ui.set_menu_key("test-session".into());
     ui.set_confirmation(0);
@@ -2463,3 +2388,6 @@ fn request_shortcuts_only_run_over_the_open_session_list_without_native_focus_ca
     assert_eq!(native_focus_calls.get(), 0);
     ui.hide().unwrap();
 }
+
+#[path = "keys_tests.rs"]
+mod keys;

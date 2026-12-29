@@ -13,6 +13,8 @@ export struct UsageStory {
     now-x: float, now-y: float, out-x: float, used: string, start: string, end: string,
     // A second limit. A mark below 0: there is none.
     week: string, week-percent: float, week-text: string, week-low: bool, week-mark: float,
+    // The headline is about the week, so its text here is only the reset.
+    week-leads: bool,
 }
 export struct NotchProvider {
     provider: string, name: string, text: string, session: float, week: float,
@@ -45,13 +47,12 @@ export struct NotchRequest {
     // The rule "Always allow" would save, and where it applies. Empty hides the button.
     always: string, always-place: string,
 }
-export struct DeskRow { label: string, value: string, note: string, tone: string }
-export struct DeskSection {
-    view: string, title: string, big: string, caption: string, note: string,
-    over: bool, percent: float, pace: float, rows: [DeskRow], y: length, height: length, column: int, columns: int, row-columns: int, row-height: length,
-}
 export struct NotchUpdate { id: string, version: string, phase: string, message: string, countdown: string, automatic: bool }
+// A quiet question under the closed notch.
+export struct NotchNotice { id: string, title: string, yes: string, no: string }
 export global NotchData {
+    in-out property <NotchNotice> notice;
+    callback notice-answer(string, bool);
     in-out property <NotchUpdate> update;
     in-out property <bool> update-submitting;
     // The version that waits, also after its notice has gone.
@@ -62,9 +63,7 @@ export global NotchData {
     in-out property <[NotchSession]> sessions: [];
     in-out property <[NotchProvider]> providers: [];
     in-out property <[NotchRequest]> requests: [];
-    in-out property <[DeskSection]> desk-sections: [];
     in-out property <length> requests-height;
-    in-out property <length> desk-height;
     in-out property <bool> input-focused;
     in-out property <string> focused-request;
     in-out property <length> focus-y;
@@ -74,13 +73,6 @@ export global NotchData {
     in-out property <bool> refreshing;
     in-out property <string> refresh-error;
     in-out property <string> request-error;
-    in-out property <bool> desk-visible;
-    in-out property <bool> desk-loading;
-    in-out property <bool> desk-retry;
-    in-out property <int> desk-step;
-    in-out property <string> desk-title;
-    in-out property <string> desk-message;
-    in-out property <string> glance;
     in-out property <int> session-count;
     in-out property <string> restore-session;
     in-out property <int> pending-count;
@@ -126,6 +118,5 @@ export global NotchData {
     callback session-menu(string);
     callback close-menu();
     callback session-action(string, string);
-    callback desk-action(string);
     callback focus-input();
 }

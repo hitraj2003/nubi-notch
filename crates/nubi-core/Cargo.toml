@@ -7,12 +7,13 @@ license = "MIT"
 [features]
 default = ["services"]
 # The hook only needs protocol, configuration and process ancestry.
-services = ["dep:chrono", "dep:tokio", "dep:ureq"]
+services = ["dep:base64", "dep:chrono", "dep:tokio", "dep:ureq"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 dirs = "5"
+base64 = { version = "0.22", optional = true }
 chrono = { version = "0.4", optional = true }
 tokio = { version = "1", features = ["net", "io-util", "sync", "time", "macros", "rt"], optional = true }
 ureq = { version = "2", features = ["json"], optional = true }
@@ -23,6 +24,7 @@ features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_System_Pipes",
   "Win32_System_Threading",
   "Win32_System_Diagnostics_ToolHelp",

@@ -4,7 +4,7 @@ import { ControlsData, ControlTile, ControlDevice } from "controls-data.slint";
 import { MediaData, OutputDevice } from "media-data.slint";
 import { NotchData } from "notch-data.slint";
 import { Arc, Hint } from "parity-widgets.slint";
-import { Kit, Glyph, Press, Chip, Quiet, Shine } from "kit.slint";
+import { Kit, Glyph, Press, Chip, Quiet, Shine, Fade } from "kit.slint";
 
 export component CtlIcon inherits Image {
     in property <string> name;
@@ -26,15 +26,22 @@ global Ctl {
     public pure function lists(id: string) -> string { return id == "wifi" || id == "bt" || id == "output" ? id : id == "vol" ? "output" : ""; }
 }
 
+// The picture of an app in its own colors.
+component AppIcon inherits Image {
+    image-fit: contain; image-rendering: smooth;
+}
+
 component Disc inherits Rectangle {
     in property <string> icon;
+    in property <image> picture;
     in property <bool> on;
     in property <bool> hot;
     width: 42px; height: self.width; border-radius: self.width / 2; // Hit target; smaller only while editing on a side edge.
     background: root.on ? (root.hot && !Theme.high-contrast ? Theme.ctl-on.mix(Theme.ink, 0.88) : Theme.ctl-on) : root.hot ? Theme.ctl-tile-press : Theme.track;
     animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }
     border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
-    CtlIcon { width: root.width * 0.48; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+    if root.picture.width > 0 : AppIcon { width: root.width * 0.57; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: root.picture; }
+    if root.picture.width == 0 : CtlIcon { width: root.width * 0.48; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
         name: root.icon; colorize: root.on ? Theme.ctl-on-ink : Theme.ink; animate colorize { duration: Theme.reduced ? 0ms : 180ms; } }
 }
 
@@ -88,15 +95,17 @@ component Face inherits Rectangle {
 // An icon over a short word: the smallest tile.
 component Small inherits Rectangle {
     in property <string> icon;
+    in property <image> picture;
     in property <string> text;
     in property <bool> named;
     in property <color> ink: Theme.ink;
     in property <color> tone: root.ink;
     in property <float> ring: -1; // A level, drawn around the icon.
     in property <color> ring-ink: Theme.ink;
-    private property <length> size: root.ring >= 0 ? 34px : 20px;
+    private property <length> size: root.ring >= 0 ? 34px : root.picture.width > 0 ? 24px : 20px;
     private property <length> top: root.named ? (root.height - root.size - 19px) / 2 : (root.height - root.size) / 2;
-    CtlIcon { width: root.ring >= 0 ? 15px : 20px; height: self.width; x: (parent.width - self.width) / 2; y: root.top + (root.size - self.height) / 2; name: root.icon; colorize: root.ink; animate colorize { duration: Theme.reduced ? 0ms : 180ms; } }
+    if root.picture.width > 0 : AppIcon { width: 24px; height: 24px; x: (parent.width - self.width) / 2; y: root.top; source: root.picture; }
+    if root.picture.width == 0 : CtlIcon { width: root.ring >= 0 ? 15px : 20px; height: self.width; x: (parent.width - self.width) / 2; y: root.top + (root.size - self.height) / 2; name: root.icon; colorize: root.ink; animate colorize { duration: Theme.reduced ? 0ms : 180ms; } }
     if root.ring >= 0 : Arc { x: (parent.width - 34px) / 2; y: root.top; width: 34px; height: 34px; percent: root.ring; radius: 13.6; stroke: 2.6; track: Theme.track; ink: root.ring-ink; }
     if root.named : Caption { x: 3px; y: root.top + root.size + 3px; width: parent.width - 6px; text: root.text; color: root.tone; }
 }
@@ -112,10 +121,10 @@ component ToggleTile inherits Face {
     private property <bool> more: root.link && root.width > 200px;
     private property <float> strength: root.tile.available || root.editing || root.tile.problem ? 1 : 0.45;
     lit: root.active && !root.wide;
-    if root.wide : Disc { x: root.lead; y: (parent.height - self.height) / 2; width: root.disc; icon: root.tile.icon; on: root.active; hot: root.hot && root.over-disc && root.tile.available; opacity: root.strength; }
+    if root.wide : Disc { x: root.lead; y: (parent.height - self.height) / 2; width: root.disc; icon: root.tile.icon; picture: root.tile.picture; on: root.active; hot: root.hot && root.over-disc && root.tile.available; opacity: root.strength; }
     if root.wide : Words { x: root.beside; y: (parent.height - self.height) / 2; width: parent.width - self.x - (root.more ? 34px : 10px); name: root.link ? root.tile.sub : Ctl.brief(root.tile); detail: root.link ? root.tile.name : root.tile.sub; tone: root.tile.problem ? Theme.warn : Theme.ink-2; opacity: root.strength; }
     if root.wide && root.more && !root.editing : Glyph { x: parent.width - 29px; y: (parent.height - self.height) / 2; width: 14px; height: 14px; name: root.open ? "up" : "down"; ink: root.hot && !root.over-disc ? Theme.ink : Theme.ink-2; }
-    if !root.wide : Small { width: 100%; height: 100%; named: root.named; icon: root.tile.icon; text: root.tile.problem ? "Didn't work" : Ctl.brief(root.tile); ink: root.lit ? Theme.ctl-on-ink : Theme.ink; tone: root.tile.problem && !root.lit ? Theme.warn : self.ink; opacity: root.strength; }
+    if !root.wide : Small { width: 100%; height: 100%; named: root.named; icon: root.tile.icon; picture: root.tile.picture; text: root.tile.problem ? "Didn't work" : Ctl.brief(root.tile); ink: root.lit ? Theme.ctl-on-ink : Theme.ink; tone: root.tile.problem && !root.lit ? Theme.warn : self.ink; opacity: root.strength; }
 }
 
 // What stands on a slider: its icon, and the level while it is in use.
@@ -289,18 +298,24 @@ export component DeviceRow inherits Press {
     if root.device.default : Glyph { x: parent.width - 28px; y: 10px; name: "check"; }
 }
 
-// Every tile that can be added; tiles already on the grid are dimmed.
+// An app of the person's own first, then every tile that can be added; tiles already on the grid are dimmed.
 component GalleryList inherits Flickable {
     in property <int> columns: 4;
     private property <length> lane: (self.width - (root.columns - 1) * 8px) / root.columns;
-    content-height: ceil(ControlsData.tiles.length / root.columns) * 42px - 8px;
+    content-height: ceil((ControlsData.tiles.length + 1) / root.columns) * 42px - 8px;
+    Press { x: 0px; y: 0px; width: root.lane; height: 34px; border-radius: 17px; label: "Add an app of your own"; clicked => { ControlsData.pick-app(); }
+        Rectangle { x: 3px; y: 3px; width: 28px; height: 28px; border-radius: 14px; background: Theme.ctl-tile;
+            CtlIcon { x: 7px; y: 7px; width: 14px; height: 14px; name: "grid"; colorize: Theme.ink; } }
+        Text { x: 39px; width: parent.width - 45px; height: 100%; text: "Your own app…"; color: Theme.ink; font-family: Theme.font; font-weight: 500; font-size: 13px; overflow: elide; vertical-alignment: center; }
+    }
     for tile in ControlsData.tiles : Press {
-        x: mod(tile.slot, root.columns) * (root.lane + 8px); y: floor(tile.slot / root.columns) * 42px;
+        x: mod(tile.slot + 1, root.columns) * (root.lane + 8px); y: floor((tile.slot + 1) / root.columns) * 42px;
         width: root.lane; height: 34px; border-radius: 17px; enabled: !tile.shown;
         label: (tile.shown ? "Already added: " : "Add ") + tile.name; opacity: tile.shown ? 0.4 : 1;
         clicked => { ControlsData.add(tile.id); }
         Rectangle { x: 3px; y: 3px; width: 28px; height: 28px; border-radius: 14px; background: Theme.ctl-tile;
-            CtlIcon { x: 7px; y: 7px; width: 14px; height: 14px; name: tile.icon; colorize: Theme.ink; } }
+            if tile.picture.width > 0 : AppIcon { x: 5px; y: 5px; width: 18px; height: 18px; source: tile.picture; }
+            if tile.picture.width == 0 : CtlIcon { x: 7px; y: 7px; width: 14px; height: 14px; name: tile.icon; colorize: Theme.ink; } }
         Text { x: 39px; width: parent.width - 45px; height: 100%; text: tile.name; color: Theme.ink; font-family: Theme.font; font-weight: 500; font-size: 13px; overflow: elide; vertical-alignment: center; }
     }
 }
@@ -541,7 +556,7 @@ export component ControlsPane inherits Rectangle {
         }
         accessible-role: button;
         accessible-label: tile.name;
-        accessible-checkable: tile.toggle && tile.id != "project" && tile.id != "settings";
+        accessible-checkable: tile.toggle && !tile.app && tile.id != "project" && tile.id != "settings";
         accessible-checked: tile.on;
         accessible-enabled: ControlsData.editing || tile.available;
         accessible-description: ControlsData.editing ? "Arrow keys move it, Enter changes its size, Delete removes it" : tile.hint == "" ? tile.sub : tile.hint;
@@ -570,6 +585,7 @@ export component ControlsPane inherits Rectangle {
         Chip { text: "Done"; strong: true; clicked => { root.footer("Done"); } }
     }
     if root.gallery-height > 0px : GalleryList { x: 0px; y: root.grid-height + 52px; width: root.width; height: root.gallery-height; columns: 2; }
+    if root.gallery-height > 0px : Fade { x: 0px; y: root.grid-height + 52px + root.gallery-height - 24px; width: root.width; height: 24px; down: true; }
     function footer(label: string) {
         // The pressed button goes away with edit mode; keep the keyboard here.
         if label == "Done" { anchor.focus(); ControlsData.editing = false; ControlsData.gallery = false; ControlsData.done-editing(); }
@@ -591,10 +607,12 @@ export component TileGallery inherits Rectangle {
     in property <length> limit: 1000px;
     // Beside a side edge the window leaves only a sliver; the pane shows the list there.
     visible: self.width >= 240px;
-    height: min(44px + ceil(ControlsData.tiles.length / 4) * 42px, self.limit);
+    height: min(44px + ceil((ControlsData.tiles.length + 1) / 4) * 42px, self.limit);
     clip: true;
     border-radius: 24px; background: Theme.notch-bg; border-width: Theme.pixel; border-color: Theme.high-contrast ? Theme.ink : Theme.notch-ink-14;
     TouchArea { } // Swallow clicks between chips so they do not reach the desktop.
     Text { x: 16px; y: 12px; text: "Add controls"; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: Theme.body-size; }
-    GalleryList { x: 12px; y: 40px; width: root.width - 24px; height: root.height - 44px; }
+    list := GalleryList { x: 12px; y: 40px; width: root.width - 24px; height: root.height - 44px; }
+    // More follows below.
+    if list.content-height + list.content-y > list.height + 8px : Rectangle { x: 12px; y: parent.height - 36px; width: parent.width - 24px; height: 32px; background: @linear-gradient(180deg, Theme.notch-bg.with-alpha(0) 0%, Theme.notch-bg 100%); }
 }

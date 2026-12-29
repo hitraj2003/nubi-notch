@@ -82,7 +82,7 @@ fn all_tools_render_and_hidden_content_takes_no_space() {
     std::fs::create_dir_all(&folder).unwrap();
     for dark in [true, false] {
         ui.global::<crate::Theme>().set_dark(dark);
-        for tool in 0..=9 {
+        for tool in 0..=10 {
             data.set_selected(tool);
             // Lay out, then measure.
             for _ in 0..2 {
@@ -187,7 +187,7 @@ fn every_word_opens_its_tool_on_the_first_click_on_every_edge() {
         settle(&ui);
     };
     let words = [
-        ("Clipboard", 0, 0), ("Shelf", 8, 0), ("Timer", 2, 0), ("Stopwatch", 2, 1), ("Focus", 2, 2), ("Note", 5, 2), ("Calculator", 1, 2), ("Converter", 9, 2), ("Colors", 6, 2),
+        ("Clipboard", 0, 0), ("Shelf", 8, 0), ("Timer", 2, 0), ("Stopwatch", 2, 1), ("Focus", 2, 2), ("Note", 5, 2), ("Daily summary", 10, 2), ("Calculator", 1, 2), ("Converter", 9, 2), ("Colors", 6, 2),
         ("Keep awake", 3, 2), ("Auto-lock", 4, 2), ("System", 7, 2),
     ];
     for edge in [3, 2, 0, 1] {
@@ -248,7 +248,7 @@ fn a_still_pointer_scrolls_through_every_tool() {
         layout();
         let (at, width, height) = tab_to(&ui, "Shelf");
         let position = slint::LogicalPosition::new(at.x + width / 2., at.y + height / 2.);
-        let tools = [(0, 0), (8, 0), (2, 0), (2, 1), (2, 2), (5, 2), (1, 2), (9, 2), (6, 2), (3, 2), (4, 2), (7, 2)];
+        let tools = [(0, 0), (8, 0), (2, 0), (2, 1), (2, 2), (5, 2), (10, 2), (1, 2), (9, 2), (6, 2), (3, 2), (4, 2), (7, 2)];
         for (delta, (tool, mode)) in tools.iter().skip(1).map(|tool| (-60., tool)).chain(tools.iter().rev().skip(1).map(|tool| (60., tool))) {
             ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0., delta_y: delta });
             layout();
@@ -586,7 +586,7 @@ fn every_view_renders_with_real_content() {
         ui.set_edge(edge);
         ui.global::<crate::Theme>().set_dark(dark);
         window.set_size(slint::PhysicalSize::new(if edge == 0 { 720 } else { 420 }, 560));
-        for tool in 0..=9 {
+        for tool in 0..=10 {
             data.set_selected(tool);
             for _ in 0..3 {
                 // Opening the view reads the real, empty history.
@@ -653,7 +653,7 @@ fn the_command_line_runs_tools_and_shows_them() {
 fn tools_opens_on_the_tool_used_last() {
     let folder = std::env::temp_dir().join(format!("nubi-last-tool-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    for (saved, tool) in [(None, 0), (Some("8"), 8), (Some("-1"), 0), (Some("10"), 0), (Some("x"), 0)] {
+    for (saved, tool) in [(None, 0), (Some("8"), 8), (Some("-1"), 0), (Some("10"), 10), (Some("11"), 0), (Some("x"), 0)] {
         if let Some(saved) = saved {
             std::fs::write(folder.join("last-tool"), saved).unwrap();
         }
@@ -709,6 +709,89 @@ fn tools(ui: &NotchWindow) -> Rc<RefCell<Tools>> {
     owner.borrow_mut().listener = None;
     owner.borrow_mut().history = Default::default();
     owner
+}
+
+/// "Show today" stays in the notch: ticks, the text and a line of your own, without the Nubi window.
+#[test]
+fn the_daily_summary_is_done_in_the_notch() {
+    use nubi_core::daily::{Brief, Line, Project};
+    let (ui, _window) = surface();
+    let (host, events) = crate::host::NativeHost::from_settings(Default::default());
+    let data_dir = std::env::temp_dir().join(format!("nubi-daily-notch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let lines: Vec<Line> = (0..9).map(|n| Line { id: format!("k{n}"), kind: format!("Kind {n}"), text: "fix the login redirect on slow connections and the date in the list".into(), detail: "7 requests, 1 h 35 min".into(), ..Default::default() }).collect();
+    let brief = Brief { projects: vec![Project { name: "shop".into(), folder: "C:\\shop".into(), lines, ..Default::default() }] };
+    crate::daily::set_env(crate::daily::Env {
+        data: data_dir.clone(),
+        brief: std::sync::Arc::new(move |_| brief.clone()),
+        writers: std::sync::Arc::new(|| vec!["claude".into()]),
+        ask: std::sync::Arc::new(|_, _| Ok("Fixed the login.\nThe list shows the right date.".into())),
+    });
+    let owner = Tools::connect(&ui, host);
+    owner.borrow_mut().listener = None;
+    let data = ui.global::<ToolsData>();
+    data.set_visible(true);
+    data.set_selected(10);
+    let layout = || for _ in 0..3 {
+        // Nothing in a pane without room can take the focus.
+        let open = ui.get_tools_content_height() + 68.;
+        ui.set_open_height(open);
+        ui.set_along(ui.get_open_width());
+        ui.set_depth(open);
+        crate::ui_test::settle(&ui);
+    };
+    let press = |label: &str| {
+        // Going there with Tab scrolls it into view, so its place is asked only then.
+        crate::ui_test::tab_to(&ui, label);
+        crate::ui_test::settle(&ui);
+        let middle = crate::ui_test::track(&ui)();
+        crate::ui_test::click(&ui, middle);
+        layout();
+    };
+    let shot = |name: &str| {
+        let shot = ui.window().take_snapshot().unwrap();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native/redesign");
+        std::fs::create_dir_all(&folder).unwrap();
+        image::save_buffer(folder.join(name), shot.as_bytes(), shot.width(), shot.height(), image::ColorType::Rgba8).unwrap();
+    };
+    layout();
+    let closed = ui.get_tools_content_height();
+    let page = ui.global::<crate::DailyData>();
+    press("Show today");
+    assert_eq!(page.get_stage(), "brief");
+    assert!(ui.get_tools_content_height() > closed + 200., "the day is in the notch");
+    assert!(ui.get_tools_content_height() < 540., "a long day scrolls inside; the button stays in sight");
+    shot("daily-notch.png");
+    let first = |ui: &NotchWindow| ui.global::<crate::DailyData>().get_groups().row_data(0).unwrap().rows.row_data(0).unwrap().ticked;
+    press("Kind 0: fix the login redirect on slow connections and the date in the list, 7 requests, 1 h 35 min");
+    assert!(!first(&ui));
+    press("Email format");
+    assert_eq!(page.get_format(), 4);
+    press("Write summary");
+    assert_eq!(page.get_text(), "Fixed the login.\nThe list shows the right date.");
+    assert!(crate::ui_test::controls(&ui).iter().any(|control| control.label == "Copy the summary"));
+    press("Write again");
+    crate::ui_test::settle(&ui);
+    shot("daily-notch-written.png");
+    press("Copy the summary");
+    press("Add a line");
+    for letter in ["h", "i"] {
+        crate::ui_test::key(&ui, letter);
+    }
+    crate::ui_test::key(&ui, slint::platform::Key::Return);
+    layout();
+    assert_eq!(page.get_own_count(), 1);
+    let window = || events.try_iter().filter(|event| matches!(event, crate::host::UiEvent::Activate(crate::singleton::Action::Daily))).count();
+    assert_eq!(window(), 0, "nothing opened the Nubi window");
+    press("Open in the Nubi window");
+    assert_eq!(window(), 1);
+    // The evening message leads to the same place from any tab.
+    ui.set_tab(1);
+    data.set_selected(0);
+    crate::daily::show_in_notch(&ui);
+    assert_eq!((ui.get_tab(), data.get_selected(), ui.global::<crate::DailyData>().get_stage().as_str()), (6, 10, "brief"));
+    ui.hide().unwrap();
+    let _ = std::fs::remove_dir_all(data_dir);
 }
 
 #[test]
@@ -925,7 +1008,7 @@ fn tools_fit_the_side_edge() {
     ui.set_edge(3);
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native/tools");
     std::fs::create_dir_all(&folder).unwrap();
-    for tool in 0..=9 {
+    for tool in 0..=10 {
         data.set_selected(tool);
         crate::ui_test::settle(&ui);
         crate::ui_test::settle(&ui);

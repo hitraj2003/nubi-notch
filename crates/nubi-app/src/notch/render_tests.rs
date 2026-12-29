@@ -5,6 +5,9 @@ use crate::ui_test::{click, settle, tab_to};
 use nubi_core::{protocol::HookMsg, settings::Settings, state::{Usage, Window}};
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 
+#[path = "notice_tests.rs"]
+mod notice_tests;
+
 struct Stage {
     ui: NotchWindow,
     notch: Rc<RefCell<Notch>>,
@@ -49,8 +52,6 @@ fn stage(window: &Rc<MinimalSoftwareWindow>, edge: &str, theme: &str, mode: &str
         questions_mode: mode.into(),
         follow_quiet_time: false,
         reduce_motion: true,
-        desktime_tab: true,
-        desktime_enabled: true,
         notifications_inside_notch: true,
         ..Default::default()
     });
@@ -78,7 +79,6 @@ fn stage(window: &Rc<MinimalSoftwareWindow>, edge: &str, theme: &str, mode: &str
         }
     });
     let ui = NotchWindow::new().unwrap();
-    ui.set_desk_available(true);
     let notch = Notch::connect(&ui, host.clone());
     let size = if edge == "left" || edge == "right" { (420, 860) } else { (720, 700) };
     window.set_size(slint::PhysicalSize::new(size.0, size.1));
@@ -93,23 +93,6 @@ impl Stage {
         with(&self.host, |state| state.add_pending(message, tx, 100_000));
         self.notch.borrow_mut().update(&self.ui);
         rx
-    }
-    fn desk(&self) {
-        use chrono::Datelike;
-        let today = chrono::Local::now().date_naive();
-        let monday = today - chrono::Duration::days(today.weekday().num_days_from_monday().into());
-        let first = today.with_day(1).unwrap();
-        let last = (first + chrono::Duration::days(32)).with_day(1).unwrap() - chrono::Duration::days(1);
-        for (view, start, end, productive) in [
-            ("day", today, today, 310),
-            ("week", monday, monday + chrono::Duration::days(6), 1530),
-            ("month", first, last, 4000),
-        ] {
-            self.host.desktime.lock().unwrap().reports.insert(view.into(), (nubi_core::desktime::Report {
-                view: view.into(), productive_min: Some(productive), at_work_min: Some(productive + 40),
-                range_start: start.to_string(), range_end: end.to_string(), holidays: vec![], logged_out: false,
-            }, now_ms() as i64));
-        }
     }
     /// Two passes: rows measure their wrapped text in the first.
     fn layout(&self, open: bool) -> (i32, [f64; 4]) {
@@ -155,17 +138,12 @@ impl Stage {
             state.usage.get_mut("codex").unwrap().windows = vec![Window { id: "5h".into(), label: "5h".into(), used_percent: 7., resets_at: None }];
             state.settings.providers = "both".into();
         });
-        self.desk();
         assert_eq!(self.layout(false).0, 1);
         self.save(&name("closed-rest"));
         let width = self.ui.get_compact_width();
         set(&|state| state.usage.get_mut("codex").unwrap().windows[0].used_percent = 11.);
         self.layout(false);
         assert_eq!(self.ui.get_compact_width(), width, "one more digit must not move the closed notch");
-        set(&|state| state.settings.dt_glance = true);
-        self.layout(false);
-        self.save(&name("closed-glance"));
-        set(&|state| state.settings.dt_glance = false);
         tools.set_clock_active(true);
         tools.set_clock_progress(0.4);
         tools.set_compact_clock("14:59".into());
@@ -215,8 +193,7 @@ fn agent_surfaces(edge: &str) {
         let name = |state: &str| format!("agents-{edge}-{theme}-{state}");
         let stage_of = |mode| stage(&window, edge, theme, mode);
         let stage = stage_of("system");
-        stage.desk();
-        for (tab, state) in [(1, "sessions"), (2, "usage"), (3, "desktime")] {
+        for (tab, state) in [(1, "sessions"), (2, "usage")] {
             stage.ui.set_tab(tab);
             assert_eq!(stage.layout(true).0, 3);
             stage.save(&name(state));
@@ -249,10 +226,6 @@ fn agent_surfaces(edge: &str) {
         stage.ui.set_tab(1);
         stage.layout(true);
         stage.save(&name("no-sessions"));
-        stage.host.desktime.lock().unwrap().reports.clear();
-        stage.ui.set_tab(3);
-        stage.layout(true);
-        stage.save(&name("desk-empty"));
         with(&stage.host, |state| state.settings.notch_on_hover = false);
         assert_eq!(stage.layout(false).0, 1);
         stage.save(&name("closed"));
@@ -488,7 +461,6 @@ fn nothing_moves_from_under_the_pointer(edge: &str) {
     let stage = stage(&window, edge, "dark", "answer");
     // Room for the tallest pane below the closed notch: without it, a pane has to move up to fit.
     if matches!(edge, "left" | "right") { window.set_size(slint::PhysicalSize::new(420, 1500)); }
-    stage.desk();
     let ui = &stage.ui;
     let media = ui.global::<crate::MediaData>();
     media.set_active(true);
@@ -512,7 +484,7 @@ fn nothing_moves_from_under_the_pointer(edge: &str) {
         ui.invoke_tab_selected(tab);
         layout();
     };
-    let tabs = [("Controls", 4), ("Music", 5), ("Tools", 6), ("Sessions", 1), ("Usage", 2), ("DeskTime", 3)];
+    let tabs = [("Controls", 4), ("Music", 5), ("Tools", 6), ("Sessions", 1), ("Usage", 2)];
     let mut moved = Vec::new();
     let mut tried = 0;
     for (from, tab) in tabs {
@@ -540,6 +512,16 @@ fn nothing_moves_from_under_the_pointer(edge: &str) {
             }
         }
     }
+    // The files open beside their button, never between it and the pointer.
+    finished(&stage, SAID);
+    open(1);
+    ui.global::<NotchData>().invoke_open_session("claude:billing-api".into());
+    layout();
+    let button = controls(ui).into_iter().find(|control| control.label == "Show files").expect("a finished agent shows its files");
+    click(ui, button.middle());
+    layout();
+    let now = focused_control(ui).expect("the button keeps the keyboard");
+    assert!(now.label == "Hide files" && now.holds(button.middle()), "{edge}: {:?} at {:?} was at {:?}", now.label, now.at, button.at);
     ui.hide().unwrap();
     assert!(tried >= 30, "only {tried} controls were tried");
     assert!(moved.is_empty(), "{edge}: {} of {tried} moved away\n{}", moved.len(), moved.join("\n"));
@@ -659,11 +641,12 @@ fn session_states(edge: &str, theme: &str) {
     stage.layout(true);
     stage.save(&name("away-and-request"));
     with(&stage.host, |state| {
-        let hour = 3600 * 1000;
-        let windows = state.usage["claude"].windows.clone();
-        let mut before = windows.clone();
-        before[0].used_percent -= 18.;
-        state.pace.note("claude", &before, now_ms() - hour / 2);
+        // A calm start, a pause, then a lot in the last hour.
+        let mut before = state.usage["claude"].windows.clone();
+        for (used, minutes) in [(4., 150), (9., 120), (10., 60), (24.4, 30)] {
+            before[0].used_percent = used;
+            state.pace.note("claude", &before, now_ms() - minutes * 60_000);
+        }
     });
     stage.ui.set_tab(2);
     stage.layout(true);
@@ -687,6 +670,10 @@ fn the_session_view_renders_top_light() {
 #[test]
 fn the_session_view_renders_right() {
     session_states("right", "dark");
+}
+#[test]
+fn the_session_view_renders_bottom() {
+    session_states("bottom", "dark");
 }
 #[test]
 fn the_session_view_renders_left_light() {
@@ -977,7 +964,7 @@ fn surfaces(edge: &str, theme: &str) {
                 let [r, g, b, a] = at(x + from_x, y + from_y);
                 let line = y % 24 > 14 && y % 24 < 19 && x % 200 < 150;
                 let behind = if theme == "dark" { if line { [150, 150, 160] } else { [250, 249, 247] } } else if line { [90, 120, 150] } else { [22, 24, 29] };
-                let mix = |c: u8, under: u16| c.saturating_add((u16::from(255 - a) * under / 255) as u8);
+                let mix = |c: u8, under: u16| ((u16::from(c) * u16::from(a) + u16::from(255 - a) * under) / 255) as u8;
                 sheet.put_pixel(cell_x + x, cell_y + y, image::Rgb([mix(r, behind[0]), mix(g, behind[1]), mix(b, behind[2])]));
             }
         }
@@ -994,6 +981,54 @@ fn surfaces(edge: &str, theme: &str) {
     assert_eq!(colors.get_ground_to(), slint::Color::from_rgb_u8(0, 0, 0));
     stage.ui.hide().unwrap();
 }
+/// Owner: "colour is changing so a line". Above the words of the tools row nothing but the ground is seen, also at its ends.
+fn words_blend(edge: &str, theme: &str) {
+    let window = crate::ui_test::window(720, 700);
+    let stage = stage(&window, edge, theme, "system");
+    let side = edge == "left" || edge == "right";
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native/redesign");
+    std::fs::create_dir_all(&folder).unwrap();
+    for surface in ["ember", "graphite", "black", "color", "fade"] {
+        with(&stage.host, |state| state.settings.notch_surface = surface.into());
+        let data = stage.ui.global::<crate::ToolsData>();
+        data.set_visible(true);
+        data.set_selected(2);
+        data.set_clock_mode(2);
+        stage.ui.set_tab(6);
+        stage.layout(true);
+        let (word, _, _) = crate::ui_test::tab_to(&stage.ui, "Focus");
+        stage.ui.global::<crate::Kit>().set_keys(false); // No focus ring.
+        stage.layout(true);
+        let shot = stage.ui.window().take_snapshot().unwrap();
+        let pixel = |x: u32, y: u32| { let at = ((y * shot.width() + x) * 4) as usize; [0, 1, 2].map(|c| i32::from(shot.as_bytes()[at + c])) };
+        let half = stage.ui.get_open_width() as u32 / 2 - 8; // Inside the lit edge.
+        let middle = match edge { "left" => half + 8, "right" => shot.width() - half - 8, _ => shot.width() / 2 };
+        let row = word.y.ceil() as u32;
+        let mut worst = 0;
+        for y in row + 1..row + 6 {
+            for x in middle - half..middle + half {
+                // Across a side edge the ground changes by itself, so there only the next pixel is compared.
+                let other = if side { pixel(x + 1, y) } else { pixel(middle, y) };
+                worst = worst.max((0..3).map(|c| (pixel(x, y)[c] - other[c]).abs()).max().unwrap());
+            }
+        }
+        if surface == "ember" || surface == "color" {
+            let image = image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec()).unwrap();
+            image.save(folder.join(format!("fade-{surface}-{edge}-{theme}.png"))).unwrap();
+        }
+        assert!(worst <= 2, "{surface} {edge} {theme}: a step of {worst}");
+    }
+    stage.ui.hide().unwrap();
+}
+#[test]
+fn words_blend_top() { words_blend("top", "dark"); }
+#[test]
+fn words_blend_top_light() { words_blend("top", "light"); }
+#[test]
+fn words_blend_bottom() { words_blend("bottom", "dark"); }
+#[test]
+fn words_blend_left() { words_blend("left", "dark"); }
+
 #[test]
 fn every_surface_renders_top() { surfaces("top", "dark"); }
 #[test]
@@ -1004,3 +1039,57 @@ fn every_surface_renders_right() { surfaces("right", "dark"); }
 fn every_surface_renders_left_light() { surfaces("left", "light"); }
 #[test]
 fn every_surface_renders_bottom() { surfaces("bottom", "dark"); }
+
+/// The Today tab on two edges and both looks: it hugs its rows, and its buttons do what they say.
+fn today_renders(edge: &str, theme: &str) {
+    use nubi_core::inbox::oauth::Service;
+    let window = crate::ui_test::window(720, 700);
+    let stage = stage(&window, edge, theme, "full");
+    let data = std::env::temp_dir().join(format!("nubi-today-{edge}-{theme}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    stage.host.today.set_env(crate::today::Env { data: data.clone(), open: |url| url == "https://zoom.us/j/1", ..Default::default() });
+    stage.host.today.bind(&stage.ui, &stage.host);
+    stage.layout(true);
+    let labels = || crate::ui_test::controls(&stage.ui).into_iter().map(|control| control.label).collect::<Vec<_>>();
+    assert!(!labels().contains(&"Today".to_string()), "nothing connected: no tab");
+    let (mail, chat) = crate::today::tests::example(now_ms() as i64);
+    stage.host.today.pretend(Service::Gmail, mail);
+    stage.host.today.pretend(Service::Slack, chat);
+    stage.layout(true);
+    stage.press("Today");
+    stage.layout(true);
+    let empty = stage.ui.get_today_content_height();
+    stage.save(&format!("{edge}-{theme}-today"));
+    stage.press("Add to your list: can you look at the pull request?");
+    stage.layout(true);
+    assert!(stage.ui.get_today_content_height() > empty, "the list grows by its row");
+    assert!(labels().contains(&"Done: Ravi: can you look at the pull request?".to_string()));
+    stage.save(&format!("{edge}-{theme}-today-list"));
+    stage.press("Done: Ravi: can you look at the pull request?");
+    stage.layout(true);
+    assert_eq!(stage.ui.get_today_content_height(), empty, "a done row takes no space");
+    let entry = crate::ui_test::controls(&stage.ui).into_iter().find(|control| control.label == "Add to your list").unwrap();
+    click(&stage.ui, entry.middle());
+    for letter in ["h", "i"] { crate::ui_test::key(&stage.ui, letter); }
+    crate::ui_test::key(&stage.ui, slint::platform::Key::Return);
+    stage.layout(true);
+    assert!(labels().contains(&"Done: hi".to_string()));
+    let answer = labels().into_iter().find(|label| label.starts_with("Answer Ann Lee")).expect("a mail can be answered");
+    stage.press(&answer);
+    stage.layout(true);
+    for letter in ["Y", "e", "s"] { crate::ui_test::key(&stage.ui, letter); }
+    stage.layout(true);
+    let page = stage.ui.global::<crate::TodayData>();
+    assert_eq!((page.get_mail_body().as_str(), page.get_mail_to().as_str()), ("Yes", "ann@acme.com"), "the words go straight into the answer");
+    stage.save(&format!("{edge}-{theme}-today-mail"));
+    stage.press("Back");
+    stage.layout(true);
+    assert!(labels().contains(&"Go on writing".to_string()), "what was written stays");
+    let _ = std::fs::remove_dir_all(data);
+}
+#[test]
+fn today_renders_top() { today_renders("top", "dark"); }
+#[test]
+fn today_renders_top_light() { today_renders("top", "light"); }
+#[test]
+fn today_renders_right() { today_renders("right", "dark"); }

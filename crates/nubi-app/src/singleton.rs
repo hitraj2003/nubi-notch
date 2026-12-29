@@ -22,6 +22,10 @@ pub enum Action {
     Settings,
     Launcher,
     Agents,
+    /// The report form, filled in from the last crash.
+    Crash,
+    /// The page "Daily summary".
+    Daily,
 }
 
 #[derive(Deserialize, Serialize)]

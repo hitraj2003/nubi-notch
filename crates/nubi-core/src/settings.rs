@@ -11,6 +11,10 @@ pub struct Settings {
     pub display_mode: String,
     /// Index into the monitor list.
     pub monitor: usize,
+    /// The notch, its messages and Nubi's windows go to the screen in use instead of `monitor`.
+    pub follow_screen: bool,
+    /// New windows of other apps open on the screen in use too.
+    pub apps_follow: bool,
     /// Edge for notch mode: "top" | "bottom" | "left" | "right"
     pub edge: String,
     /// Where the notch sits along its edge, 0..1 (centre = 0.5).
@@ -34,6 +38,8 @@ pub struct Settings {
     pub launch_hotkey: String,
     /// Opens the Agents window from any app. Empty = off.
     pub agents_hotkey: String,
+    /// Opens the notch with the keyboard in it, and closes it again. Empty = off.
+    pub notch_hotkey: String,
     /// The Agents window stays above other windows.
     pub agents_on_top: bool,
     pub launcher_enabled: bool,
@@ -79,32 +85,10 @@ pub struct Settings {
     pub warn_limit: bool,
     /// One card with what happened while the person was away.
     pub away_card: bool,
-    pub desktime_enabled: bool,
-    /// Shows the DeskTime tab in the notch and runs the dashboard reads.
-    pub desktime_tab: bool,
-    /// HH:MM targets and clocks; an empty start disables arrival clocks.
-    pub daily_target: String,
-    pub end_of_day: String,
-    pub start_of_day: String,
-    /// Sunday = 0, Monday = 1.
-    pub work_days: Vec<u8>,
-    pub day_targets: std::collections::BTreeMap<u8, String>,
-    pub holidays: Vec<String>,
-    pub half_days: Vec<String>,
-    /// DeskTime sections shown in the notch tab: any of "day", "week", "month" (at least one).
-    pub dt_views: Vec<String>,
-    /// Small DeskTime text in the collapsed notch.
-    pub dt_glance: bool,
-    /// Glance content: "left" | "done".
-    pub dt_glance_kind: String,
-    /// Notification when the productive target for today is reached.
-    pub dt_alert_target: bool,
-    /// Rows shown on each DeskTime card, by row key (see desktime::DAY_ROWS / PERIOD_ROWS).
-    pub dt_rows_day: Vec<String>,
-    pub dt_rows_week: Vec<String>,
-    pub dt_rows_month: Vec<String>,
-    /// Small grey description under each value.
-    pub dt_notes: bool,
+    /// Local time "18:00" at which Nubi offers the daily summary. Empty = off.
+    pub daily_at: String,
+    /// Keep a note of each finished turn on this PC, for the daily summary.
+    pub remember_day: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +97,8 @@ impl Default for Settings {
             providers: "both".into(),
             display_mode: "island".into(),
             monitor: 0,
+            follow_screen: true,
+            apps_follow: false,
             edge: "top".into(),
             notch_along: 0.5,
             notch_on_hover: true,
@@ -125,6 +111,7 @@ impl Default for Settings {
             dnd_hotkey: "ctrl+alt+d".into(),
             launch_hotkey: "ctrl+shift+t".into(),
             agents_hotkey: "ctrl+alt+a".into(),
+            notch_hotkey: String::new(),
             agents_on_top: false,
             launcher_enabled: true,
             quiet_start: None,
@@ -150,23 +137,8 @@ impl Default for Settings {
             warn_stuck: true,
             warn_limit: true,
             away_card: true,
-            desktime_enabled: false,
-            desktime_tab: true,
-            daily_target: "08:30".into(),
-            end_of_day: "18:30".into(),
-            start_of_day: String::new(),
-            work_days: vec![1, 2, 3, 4, 5],
-            day_targets: Default::default(),
-            holidays: Vec::new(),
-            half_days: Vec::new(),
-            dt_views: vec!["day".into(), "week".into(), "month".into()],
-            dt_glance: false,
-            dt_glance_kind: "left".into(),
-            dt_alert_target: true,
-            dt_rows_day: vec!["done".into(), "finish".into()],
-            dt_rows_week: vec!["balance".into(), "late".into()],
-            dt_rows_month: vec!["balance".into(), "late".into()],
-            dt_notes: false,
+            daily_at: String::new(),
+            remember_day: true,
         }
     }
 }
@@ -209,19 +181,61 @@ pub fn load() -> Settings {
     std::fs::read_to_string(path())
         .ok()
         .or_else(|| legacy.and_then(|p| std::fs::read_to_string(p).ok()))
-        .and_then(|t| serde_json::from_str::<Settings>(&t).ok())
+        .and_then(|t| read(&t))
         .map(|mut s| {
             // The edge notch became the island (same edges, new shape).
             if s.display_mode == "notch" {
                 s.display_mode = "island".into();
             }
-            // The leave-at glance was removed (DeskTime math now follows the v5 extension).
-            if s.dt_glance_kind == "leave" {
-                s.dt_glance_kind = "left".into();
-            }
+            // Task Manager and "Startup apps" can turn it off too. The switch must show what really happens.
+            s.auto_start = s.auto_start && starts_at_sign_in();
             s
         })
         .unwrap_or_default()
+}
+
+fn read(text: &str) -> Option<Settings> {
+    let saved: serde_json::Value = serde_json::from_str(text).ok()?;
+    let chosen = saved.get("follow_screen").is_some();
+    let mut settings: Settings = serde_json::from_value(saved).ok()?;
+    // Up to 0.1.6 the person could only pick a screen. Someone who picked another one keeps it.
+    settings.follow_screen &= chosen || settings.monitor == 0;
+    Some(settings)
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// What Task Manager and "Startup apps" say about each entry. No value means allowed.
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+fn run_value(key: &str) -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_ANY};
+    let mut data = [0u8; 2048];
+    let mut size = data.len() as u32;
+    // SAFETY: `size` is the length of `data`, and both names end in a zero.
+    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide("Nubi").as_ptr(), RRF_RT_ANY, std::ptr::null_mut(), data.as_mut_ptr().cast(), &mut size) };
+    (rc == 0).then(|| data[..size as usize].to_vec())
+}
+/// Windows marks an entry that was turned off with an odd first byte.
+fn blocked(approved: Option<&[u8]>) -> bool {
+    approved.and_then(|data| data.first()).is_some_and(|first| first & 1 == 1)
+}
+fn starts_at_sign_in() -> bool {
+    crate::isolation::development() || (run_value(RUN).is_some() && !blocked(run_value(APPROVED).as_deref()))
+}
+
+/// Up to 0.1.3 Nubi told the browsers about a helper for its DeskTime extension. Both are gone.
+pub fn forget_browser_helper() {
+    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+    if crate::isolation::development() {
+        return;
+    }
+    for browser in [r"Google\Chrome", r"BraveSoftware\Brave-Browser", r"Microsoft\Edge"] {
+        let key = wide(&format!(r"Software\{browser}\NativeMessagingHosts\dev.nubi.desktime"));
+        // SAFETY: the name ends in a zero. A missing key is fine.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+    }
 }
 
 /// Add or remove the HKCU Run entry that starts Nubi at sign-in.
@@ -232,10 +246,7 @@ pub fn apply_auto_start(on: bool) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::{
         RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
     };
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let key = wide(RUN);
     let name = wide("Nubi");
     if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -253,6 +264,11 @@ pub fn apply_auto_start(on: bool) -> Result<(), String> {
         if rc != 0 {
             return Err(format!("could not set auto-start (error {rc})"));
         }
+        // The person asks for it here, so an older "off" in Startup apps goes.
+        let rc = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(APPROVED).as_ptr(), name.as_ptr()) };
+        if rc != 0 && rc != 2 {
+            return Err(format!("Windows keeps Nubi off in Startup apps (error {rc})"));
+        }
     } else {
         // 2 = ERROR_FILE_NOT_FOUND: already off.
         let rc = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
@@ -268,4 +284,29 @@ pub fn save(s: &Settings) -> Result<(), String> {
     let tmp = path().with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(s).unwrap()).map_err(|e| e.to_string())?;
     std::fs::rename(tmp, path()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod startup_tests {
+    #[test]
+    fn settings_from_a_version_with_desktime_still_load() {
+        let old = r#"{"sounds":false,"desktime_enabled":true,"desktime_tab":true,"dt_views":["day"],"dt_glance_kind":"leave","holidays":["2026-12-25"],"day_targets":{"1":"06:25"}}"#;
+        assert!(!serde_json::from_str::<super::Settings>(old).unwrap().sounds);
+    }
+
+    #[test]
+    fn a_screen_picked_before_the_notch_could_follow_stays_picked() {
+        let follows = |text| super::read(text).unwrap().follow_screen;
+        assert!(follows("{}") && follows(r#"{"monitor":0}"#));
+        assert!(!follows(r#"{"monitor":1}"#));
+        assert!(follows(r#"{"monitor":1,"follow_screen":true}"#) && !follows(r#"{"monitor":0,"follow_screen":false}"#));
+    }
+
+    #[test]
+    fn windows_can_turn_the_start_at_sign_in_off() {
+        assert!(!super::blocked(None), "no word from Windows means allowed");
+        assert!(!super::blocked(Some(&[2, 0, 0, 0])) && !super::blocked(Some(&[6, 0, 0, 0])));
+        assert!(super::blocked(Some(&[3, 0, 0, 0, 0x7e, 0x20])) && super::blocked(Some(&[7])));
+        assert!(!super::blocked(Some(&[])));
+    }
 }

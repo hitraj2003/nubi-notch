@@ -2,6 +2,9 @@
 pub(crate) mod actions;
 pub(crate) mod models;
 pub(crate) mod session;
+pub(crate) mod notice;
+mod keys;
+pub(crate) use keys::NotchKeys;
 mod update;
 pub(crate) use update::connect_update;
 #[cfg(test)]
@@ -9,7 +12,7 @@ mod tests;
 #[cfg(test)]
 mod render_tests;
 use crate::{
-    host::NativeHost, DeskSection, NotchData, NotchProvider, NotchRequest, NotchSession,
+    host::NativeHost, NotchData, NotchProvider, NotchRequest, NotchSession,
     NotchWindow, Theme,
 };
 use models::*;
@@ -31,7 +34,6 @@ pub struct Notch {
     sessions: Rc<VecModel<NotchSession>>,
     providers: Rc<VecModel<NotchProvider>>,
     requests: Rc<VecModel<NotchRequest>>,
-    desk: Rc<VecModel<DeskSection>>,
     drafts: BTreeMap<u64, Draft>,
     holds: Rc<Holds>,
     seen: BTreeSet<u64>,
@@ -75,7 +77,6 @@ impl Notch {
             sessions: Rc::default(),
             providers: Rc::default(),
             requests: Rc::default(),
-            desk: Rc::default(),
             drafts: BTreeMap::new(),
             holds: Rc::default(),
             seen: BTreeSet::new(),
@@ -109,7 +110,6 @@ impl Notch {
         data.set_sessions(this.borrow().sessions.clone().into());
         data.set_providers(this.borrow().providers.clone().into());
         data.set_requests(this.borrow().requests.clone().into());
-        data.set_desk_sections(this.borrow().desk.clone().into());
         let weak = ui.as_weak();
         data.on_request_key(move |key, control| {
             let Some(ui) = weak.upgrade() else {
@@ -392,17 +392,6 @@ impl Notch {
                 });
             }
         });
-        let host = this.borrow().host.clone();
-        let weak = ui.as_weak();
-        data.on_desk_action(move |action| {
-            if action == "extension_download" {
-                let _ = std::process::Command::new("explorer").arg("https://github.com/hitraj2003/nubi-notch/releases/latest/download/nubi-desktime-extension.zip").spawn();
-            } else {
-                host.desktime.lock().unwrap_or_else(|error| error.into_inner()).error = Some("DeskTime integration is unavailable in this native build.".into());
-                if let Some(ui) = weak.upgrade() { ui.global::<NotchData>().set_desk_message("DeskTime integration is unavailable in this native build.".into()); }
-                host.emit_state();
-            }
-        });
         let owner = this.clone();
         ui.on_drag_start(move || owner.borrow_mut().drag_requested = true);
         let owner = this.clone();
@@ -448,12 +437,7 @@ impl Notch {
             }
         });
         let owner = this.clone();
-        let weak = ui.as_weak();
-        ui.on_refresh_usage(move || {
-            if let Some(ui) = weak.upgrade() {
-                owner.borrow_mut().refresh(&ui);
-            }
-        });
+        ui.on_refresh_usage(move || owner.borrow_mut().refresh());
         this.borrow_mut().update(ui);
         this
     }
@@ -545,6 +529,10 @@ impl Notch {
             self.answer(id, "answer", Some(answers), ui);
         }
     }
+    /// An alert is on show or waits for its turn.
+    pub(crate) fn alerting(&self) -> bool {
+        self.alert.is_some() || !self.alerts.is_empty() || !self.delayed.is_empty()
+    }
     pub fn release_holds(&self) {
         release_holds(&self.host, &self.holds, Surface::Notch);
     }
@@ -626,16 +614,7 @@ impl Notch {
             .max()
             .unwrap_or(0)
     }
-    fn refresh(&mut self, ui: &NotchWindow) {
-        if ui.get_tab() == 3 {
-            self.host
-                .desktime
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .error = Some("DeskTime integration is unavailable in this native build.".into());
-            self.update(ui);
-            return;
-        }
+    fn refresh(&mut self) {
         if self.refresh.is_none() {
             self.refresh = Some((
                 Instant::now(),

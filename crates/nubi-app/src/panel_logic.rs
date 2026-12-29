@@ -92,6 +92,7 @@ impl Panel {
         services: crate::panel_services::Services,
     ) {
         connect(panel);
+        crate::daily::bind(panel);
         let data = panel.global::<PanelData>();
         // LOCALE_ITIME reads the current user's Windows 12/24-hour override.
         #[link(name = "kernel32")]
@@ -319,6 +320,7 @@ impl Panel {
             let fallback = match key {
                 "dnd_hotkey" => "ctrl+alt+d",
                 "agents_hotkey" => "ctrl+alt+a",
+                "notch_hotkey" => "ctrl+alt+n",
                 _ => "ctrl+shift+t",
             };
             if key == "launch_hotkey" {
@@ -331,6 +333,23 @@ impl Panel {
                 let next = if !on { "" } else if saved.is_empty() { fallback } else { &saved };
                 self.draft.edit(key, json!(next));
             }
+            return Ok(());
+        }
+        if spec.kind == "clock" {
+            // Empty is off. Switched on, the saved time comes back, or the usual one.
+            let next = match value {
+                "off" => String::new(),
+                "on" => Some(settings::text(&self.draft.saved(key))).filter(|t| !t.is_empty()).unwrap_or_else(|| "18:00".into()),
+                _ => {
+                    let time = value.strip_prefix("time=").and_then(|t| t.split_once(':'));
+                    let part = |p: &str| p.parse::<u32>().ok().filter(|_| p.len() <= 2);
+                    match time.and_then(|(h, m)| Some((part(h)?, part(m)?))) {
+                        Some((h, m)) if h <= 23 && m <= 59 => format!("{h:02}:{m:02}"),
+                        _ => return Err("Type a time from 00:00 to 23:59".into()),
+                    }
+                }
+            };
+            self.draft.edit(key, json!(next));
             return Ok(());
         }
         if spec.kind == "hour" {
@@ -415,7 +434,7 @@ impl Panel {
         for pane in 0..8 {
             let mut rows: Vec<_> = settings::SPECS
                 .iter()
-                .filter(|s| s.pane == pane && settings::offered(s.key, &self.draft))
+                .filter(|s| s.pane == pane && settings::offered(s.key, &self.draft, self.monitors.len()))
                 .map(|spec| {
                     let mut row = settings::row(spec, &self.draft, &self.monitors);
                     row.error = self
@@ -476,6 +495,7 @@ impl Panel {
         }
     }
     fn live(&mut self, panel: &ParityPanel, host: &NativeHost) {
+        host.today.show_panel(panel);
         let data = panel.global::<PanelData>();
         let clock_24 = data.get_clock_24();
         with(host, |state| {
@@ -483,7 +503,6 @@ impl Panel {
             data.set_pipe_error(state.pipe_error.clone().unwrap_or_default().into());
             data.set_claude_hooks(*state.hooks.get("claude").unwrap_or(&false));
             data.set_codex_hooks(*state.hooks.get("codex").unwrap_or(&false));
-            data.set_desktime_tab(state.settings.desktime_tab);
             let mut sessions: Vec<_> = state
                 .sessions
                 .values()

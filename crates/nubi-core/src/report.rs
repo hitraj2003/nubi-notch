@@ -4,6 +4,7 @@ use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const REPO: &str = "hitraj2003/nubi-notch";
@@ -88,73 +89,7 @@ fn draft(agent: &str, text: &str, context: &Value) -> Result<Value, String> {
          \"frequency\" (Every time, Sometimes or Once). Write plain, short sentences. \
          Do not invent details the user did not give; write \"Not given\" instead."
     );
-    let dir = std::env::temp_dir().join(format!("nubi-report-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let out_file = dir.join("out.txt");
-    let cmd = if agent == "claude" {
-        "claude -p --tools \"\" --no-session-persistence".to_string()
-    } else {
-        format!(
-            "codex exec --ephemeral --skip-git-repo-check -o \"{}\" -",
-            out_file.display()
-        )
-    };
-    let mut child = Command::new("cmd")
-        .args(["/C", &cmd])
-        .current_dir(&dir)
-        .creation_flags(NO_WINDOW)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not start {agent}: {e}"))?;
-    {
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        stdin
-            .write_all(prompt.as_bytes())
-            .map_err(|e| e.to_string())?;
-    } // stdin closes here so the CLI starts.
-      // Read output on threads so a full pipe never blocks the child; wait at most 2 minutes.
-    let mut so = child.stdout.take().ok_or("no stdout")?;
-    let mut se = child.stderr.take().ok_or("no stderr")?;
-    let t_out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut so, &mut b);
-        b
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut se, &mut b);
-        b
-    });
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if started.elapsed() > Duration::from_secs(120) => {
-                let _ = child.kill();
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(format!("{agent} took too long"));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let stdout = t_out.join().unwrap_or_default();
-    let stderr = t_err.join().unwrap_or_default();
-    let text = if agent == "codex" {
-        std::fs::read_to_string(&out_file).unwrap_or_default()
-    } else {
-        String::from_utf8_lossy(&stdout).to_string()
-    };
-    let _ = std::fs::remove_dir_all(&dir);
-    if !status.success() && text.trim().is_empty() {
-        let err = String::from_utf8_lossy(&stderr);
-        return Err(format!(
-            "{agent} failed: {}",
-            err.lines().last().unwrap_or("no output")
-        ));
-    }
+    let text = ask(agent, &prompt)?;
     let (Some(a), Some(b)) = (text.find('{'), text.rfind('}')) else {
         return Err(format!("{agent} did not return the form"));
     };
@@ -177,6 +112,92 @@ fn draft(agent: &str, text: &str, context: &Value) -> Result<Value, String> {
     Ok(Value::Object(m))
 }
 
+/// Asks the person's own Claude or Codex, in an empty temp folder, without tools, for at most 2 minutes.
+pub(crate) fn ask(agent: &str, prompt: &str) -> Result<String, String> {
+    // One folder for each call: two writers can run at the same time.
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("nubi-ask-{}-{call}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out_file = dir.join("out.txt");
+    let cmd = if agent == "claude" {
+        "claude -p --tools \"\" --no-session-persistence".to_string()
+    } else {
+        format!(
+            "codex exec --ephemeral --skip-git-repo-check -o \"{}\" -",
+            out_file.display()
+        )
+    };
+    let mut child = Command::new("cmd")
+        .args(["/C", &cmd])
+        .current_dir(&dir)
+        .creation_flags(NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start {agent}: {e}"))?;
+    // On its own thread, so a CLI that never reads cannot hold up the time limit.
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let input = prompt.as_bytes().to_vec();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    }); // stdin closes here so the CLI starts.
+      // Read output on threads so a full pipe never blocks the child; wait at most 2 minutes.
+    let mut so = child.stdout.take().ok_or("no stdout")?;
+    let mut se = child.stderr.take().ok_or("no stderr")?;
+    let t_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut so, &mut b);
+        b
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut se, &mut b);
+        b
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if started.elapsed() > Duration::from_secs(120) => {
+                kill_tree(&mut child);
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(format!("{agent} took too long"));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let stdout = t_out.join().unwrap_or_default();
+    let stderr = t_err.join().unwrap_or_default();
+    let text = if agent == "codex" {
+        std::fs::read_to_string(&out_file).unwrap_or_default()
+    } else {
+        String::from_utf8_lossy(&stdout).to_string()
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    if !status.success() && text.trim().is_empty() {
+        let err = String::from_utf8_lossy(&stderr);
+        return Err(format!(
+            "{agent} failed: {}",
+            err.lines().last().unwrap_or("no output")
+        ));
+    }
+    Ok(text)
+}
+
+/// `cmd` starts the CLI as a child of its own: ending only `cmd` would leave it running.
+fn kill_tree(child: &mut std::process::Child) {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let _ = Command::new(std::path::Path::new(&system).join("System32").join("taskkill.exe"))
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .creation_flags(NO_WINDOW)
+        .output();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Open the GitHub bug form with every field filled in. Long text fields are cut to fit.
 pub fn open_report(fields: Map<String, Value>) {
     let mut url = format!("https://github.com/{REPO}/issues/new?template=bug_report.yml");
@@ -192,6 +213,7 @@ pub fn open_report(fields: Map<String, Value>) {
         "expected",
         "steps",
         "setup",
+        "logs",
     ];
     for k in order {
         let Some(v) = fields.get(k).and_then(|v| v.as_str()) else {

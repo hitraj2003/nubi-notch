@@ -8,7 +8,7 @@ export struct ShelfRow { name: string, detail: string, path: string, kind: strin
 export struct ToolColor { hex: string, swatch: color }
 
 export global ToolsData {
-    // The open tool, 0 to 9.
+    // The open tool, 0 to 10.
     in-out property <int> selected;
     // The command line, which opens when something is typed. `command-answer` says what Enter does, `command-verb` names it;
     // without a verb the answer is a problem.
@@ -17,6 +17,8 @@ export global ToolsData {
     in-out property <string> command-verb;
     callback command-edited(string);
     callback command-run();
+    // Opens the Daily summary page and reads today.
+    callback open-daily();
     // Text typed while no field had focus; the view's main field takes it.
     in-out property <string> typed;
     in-out property <bool> typed-number;

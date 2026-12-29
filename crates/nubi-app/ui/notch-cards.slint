@@ -1,8 +1,8 @@
-// Agent surfaces: requests, sessions, usage, DeskTime and the toast. Rules: docs/design-language.md.
+// Agent surfaces: requests, sessions, usage and the toast. Rules: docs/design-language.md.
 import { Theme } from "theme.slint";
 import { ProviderMark, Arc } from "parity-widgets.slint";
 import { Kit, Glyph, Press, Divider, Quiet } from "kit.slint";
-import { NotchData, NotchRequest, RequestOption, NotchProvider, UsageStory, DeskSection } from "notch-data.slint";
+import { NotchData, NotchRequest, RequestOption, NotchProvider, UsageStory } from "notch-data.slint";
 
 // Shared by the agent tabs and the closed notch.
 export global Agents {
@@ -86,20 +86,6 @@ export component Empty inherits Rectangle {
 }
 
 // Share of a limit. `pace` marks where it should be by now.
-component Meter inherits Rectangle {
-    in property <float> percent;
-    in property <float> pace: -1;
-    in property <color> ink: Theme.ink;
-    private property <float> shown: root.percent;
-    animate shown { duration: Theme.reduced ? 0ms : 420ms; easing: Kit.settle; }
-    height: 4px; border-radius: 2px; background: Theme.track; min-width: 0px; preferred-width: 0px;
-    border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
-    Rectangle { x: 0px; y: 0px; width: root.percent <= 0 ? 0px : max(4px, Theme.snap(parent.width * clamp(root.shown, 0, 100) / 100)); height: 100%; border-radius: 2px; background: root.ink; }
-    if root.pace >= 0 : Rectangle { x: Theme.snap((parent.width - 2px) * clamp(root.pace, 0, 100) / 100); y: -3px; width: Theme.snap(2px); height: 10px; border-radius: 1px; background: Theme.ink-2; }
-}
-
-// ---- Requests ----
-
 component SummaryHover inherits TouchArea {
     in property <string> text;
     private property <bool> hot: self.has-hover;
@@ -297,6 +283,8 @@ component NoticeRow inherits Rectangle {
     in property <string> detail;
     in property <bool> detail-link;
     in property <bool> detail-error;
+    // A title with nothing under it.
+    in property <bool> single;
     in property <string> meta;
     in property <string> primary-text;
     in property <string> secondary-text;
@@ -334,10 +322,10 @@ component NoticeRow inherits Rectangle {
     hover := TouchArea {
         Image { x: 0px; y: root.icon-size > 20px ? (40px - self.height) / 2 : 3px; width: root.icon-size; height: root.icon-size; source: root.icon; colorize: root.icon-color; }
         words := Rectangle { x: root.lead; y: 0px; height: root.words-height; width: max(0px, (root.stacked || actions.preferred-width <= 0px ? root.width : actions.x - 12px) - root.lead);
-            Name { x: 0px; y: 1px; width: parent.width; height: 20px; text: root.title; }
+            Name { x: 0px; y: root.single ? 10px : 1px; width: parent.width; height: 20px; text: root.title; }
             SummaryHover { x: 0px; y: 0px; width: 100%; height: 100%; text: root.tip; }
             if root.wraps : Text { x: 0px; y: 22px; width: parent.width; height: detail-lines.preferred-height; text: root.detail; color: root.detail-error ? Theme.notch-bad : Theme.ink-2; font-size: 12px; wrap: word-wrap; accessible-live-region: polite; }
-            if !root.wraps : HorizontalLayout { x: 0px; y: 22px; width: parent.width; height: 16px; spacing: 8px;
+            if !root.wraps && !root.single : HorizontalLayout { x: 0px; y: 22px; width: parent.width; height: 16px; spacing: 8px;
                 if root.detail-link : NotchButton { text: root.detail; link: true; hold-id: root.hold-id; clicked => { root.detail-clicked(); } }
                 if !root.detail-link : Quiet { text: root.detail; color: root.detail-error ? Theme.notch-bad : Theme.ink-2; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-live-region: polite; }
                 if root.meta != "" : Quiet { text: root.meta; color: Theme.ink-3; font-size: 11px; vertical-alignment: center; }
@@ -441,6 +429,20 @@ export component UpdateCard inherits NoticeRow {
     detail-clicked => { NotchData.update-release(NotchData.update.id); }
 }
 
+// A question Nubi has, with two answers. It waits until one is pressed.
+export component NoticeCard inherits NoticeRow {
+    icon: @image-url("../assets/nubi-logo.png"); icon-size: 32px;
+    single: true;
+    title: NotchData.notice.title;
+    tip: self.title;
+    width: min(root.limit, root.natural-width);
+    primary-text: NotchData.notice.yes;
+    secondary-text: NotchData.notice.no;
+    hold-id: "notice:" + NotchData.notice.id;
+    primary-clicked => { NotchData.notice-answer(NotchData.notice.id, true); }
+    secondary-clicked => { NotchData.notice-answer(NotchData.notice.id, false); }
+}
+
 // ---- Usage ----
 
 component GraphLine inherits Path { x: 0px; y: 0px; height: self.width * 92 / 302; viewbox-width: 302; viewbox-height: 92; fill: transparent; stroke-line-cap: round; }
@@ -456,9 +458,10 @@ component UsageGraph inherits Rectangle {
     private property <bool> below: root.at-y < 40px;
     private property <bool> left-side: root.below ? root.width - root.at-x < used.width + 12px : root.at-x > used.width;
     height: root.width * 92 / 302 + 20px; min-width: 0px; preferred-width: 0px;
-    accessible-role: image; accessible-label: root.story.used + ". " + root.story.say + " " + root.story.sub;
+    accessible-role: image; accessible-label: "This session, " + root.story.used + ". " + root.story.end;
     for dot in 50 : Rectangle { x: dot * parent.width / 50; y: 14 * root.unit; width: Theme.snap(2px); height: Theme.pixel; background: Theme.ink-2; }
-    if !(root.below && root.at-x < 50px) : Text { x: 0px; y: 14 * root.unit - 16px; text: "Limit"; color: Theme.ink-2; font-size: 11px; }
+    // Named, because the headline above may be about the week.
+    if !(root.below && root.at-x < 90px) : Text { x: 0px; y: 14 * root.unit - 16px; text: "Session limit"; color: Theme.ink-2; font-size: 11px; }
     GraphLine { width: root.width; commands: root.story.area; stroke-width: 0px; fill: root.ink; opacity: 0.28; }
     if root.story.before != "" : GraphLine { width: root.width; commands: root.story.before; stroke: Theme.ink-3; stroke-width: 1.5px; }
     GraphLine { width: root.width; commands: root.story.line; stroke: root.ink; stroke-width: 2.5px; }
@@ -494,7 +497,7 @@ export component UsageBlock inherits VerticalLayout {
         HorizontalLayout { height: 18px; spacing: 8px;
             Text { text: root.story.week; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 13px; vertical-alignment: center; }
             Text { text: round(root.story.week-percent) + "% used"; color: Theme.ink; font-size: 13px; vertical-alignment: center; }
-            Quiet { text: root.story.week-text; color: root.story.week-low ? Theme.warn : Theme.ink-2; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; }
+            Quiet { text: root.story.week-text; color: root.story.week-low && !root.story.week-leads ? Theme.warn : Theme.ink-2; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; }
         }
         Rectangle { height: root.story.week-mark >= 0 ? 28px : 8px; min-width: 0px; preferred-width: 0px;
             Rectangle { x: 0px; y: 0px; width: 100%; height: 8px; border-radius: 4px; background: Theme.track; border-width: Theme.high-contrast ? Theme.pixel : 0px; border-color: Theme.ink;
@@ -506,60 +509,6 @@ export component UsageBlock inherits VerticalLayout {
     }
     if root.provider.message != "" : Rectangle { height: note.preferred-height + 8px; min-width: 0px; preferred-width: 0px;
         note := Quiet { x: 0px; y: 8px; width: parent.width; height: self.preferred-height; text: root.provider.message; wrap: word-wrap; } }
-}
-
-// ---- DeskTime ----
-
-component Fact inherits Rectangle {
-    in property <string> name;
-    in property <string> value;
-    in property <string> note;
-    in property <string> tone;
-    in property <bool> tall;
-    private property <color> ink: root.tone == "neg" ? Theme.notch-bad : Theme.ink;
-    Quiet { x: 0px; y: 0px; width: root.tall ? parent.width : parent.width / 2; height: 16px; text: root.name; vertical-alignment: center; overflow: elide; }
-    Text { x: root.tall ? 0px : parent.width / 2; y: root.tall ? 16px : 0px; width: parent.width - self.x; height: root.tall ? 18px : 16px; text: root.value; color: root.ink; overflow: elide;
-        font-family: Theme.num; font-size: root.tall ? 15px : 12px; font-weight: 500; vertical-alignment: center; horizontal-alignment: root.tall ? left : right; }
-    Text { x: 0px; y: root.tall ? 34px : 16px; width: parent.width; height: 14px; text: root.note; color: Theme.ink-3; font-size: Theme.snap(11px); vertical-alignment: center; overflow: elide; horizontal-alignment: root.tall ? left : right; }
-}
-
-// Rust places the sections (notch/models.rs). Today leads with one large number; the week and the
-// month are a line and a bar each.
-export component DeskBlock inherits Rectangle {
-    in property <DeskSection> section;
-    private property <bool> day: root.section.view == "day";
-    private property <color> ink: root.section.over ? Theme.ok : Theme.ink;
-    opacity: NotchData.desk-loading ? 0.72 : 1;
-    if root.section.y > 0px : Divider { x: root.section.column > 0 ? -33px : 0px; y: -17px; width: parent.width - self.x; height: Theme.pixel; }
-    if root.section.column > 0 : Divider { vertical: true; x: -17px; y: 0px; width: Theme.pixel; height: 100%; }
-    title := Name { x: 0px; y: 0px; height: 20px; text: root.section.title; }
-    Quiet { x: title.preferred-width + 8px; y: 0px; width: max(0px, (root.day ? parent.width : big.x - 8px) - self.x); height: 20px; text: root.section.note; color: Theme.ink-3; vertical-alignment: center; horizontal-alignment: root.day ? right : left; overflow: elide; }
-    big := Text { x: root.day ? 0px : parent.width - caption.preferred-width - 5px - self.preferred-width; y: root.day ? 20px : 0px; height: root.day ? 48px : 20px; text: root.section.big; color: root.ink; font-family: Theme.num; font-size: Theme.snap(root.day ? 40px : 13px); font-weight: root.day ? 500 : 600; vertical-alignment: center; }
-    caption := Quiet { x: root.day ? big.preferred-width + 8px : parent.width - self.preferred-width; y: root.day ? big.y + big.height - self.height - 9px : 1px; height: 18px; text: root.section.caption; font-size: root.day ? 15px : 12px; vertical-alignment: root.day ? bottom : center; }
-    Meter { x: 0px; y: root.day ? 74px : 26px; width: 100%; percent: root.section.percent; pace: root.section.pace; ink: root.ink; }
-    for fact[index] in root.section.rows : Fact {
-        private property <int> columns: max(1, root.section.row-columns);
-        // Two facts share the column line of the sections below.
-        private property <length> gap: self.columns == 2 ? 33px : 16px;
-        x: mod(index, self.columns) * (parent.width + self.gap) / self.columns; y: (root.day ? 92px : 40px) + floor(index / self.columns) * root.section.row-height;
-        width: (parent.width - (self.columns - 1) * self.gap) / self.columns; height: root.section.row-height;
-        name: fact.label; value: fact.value; note: fact.note; tone: fact.tone; tall: root.day;
-    }
-}
-
-export component DeskEmpty inherits Rectangle {
-    height: body.preferred-height;
-    body := VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; padding-top: 8px; padding-bottom: 4px; spacing: 6px;
-        Text { text: NotchData.desk-title; accessible-live-region: polite; color: Theme.ink; font-family: Theme.semibold; font-weight: 600; font-size: 15px; horizontal-alignment: center; wrap: word-wrap; }
-        if NotchData.desk-loading : HorizontalLayout { padding-top: 8px; padding-bottom: 8px; spacing: 4px; alignment: center;
-            for step in [0,1,2,3] : Rectangle { width: 24px; height: 4px; border-radius: 2px; background: step <= NotchData.desk-step ? Theme.ok : Theme.track; animate background { duration: Theme.reduced ? 0ms : 180ms; } }
-        }
-        if !NotchData.desk-loading && NotchData.desk-message != "" : Quiet { text: NotchData.desk-message; wrap: word-wrap; horizontal-alignment: center; }
-        if !NotchData.desk-loading : HorizontalLayout { padding-top: 8px; spacing: 6px; alignment: center;
-            NotchButton { text: NotchData.desk-retry ? "Try again" : "Log in with email"; primary: true; clicked => { NotchData.desk-action(NotchData.desk-retry ? "refresh" : "login"); } }
-            if !NotchData.desk-retry : NotchButton { text: "Get browser extension"; clicked => { NotchData.desk-action("extension_download"); } }
-        }
-    }
 }
 
 // ---- Toast ----

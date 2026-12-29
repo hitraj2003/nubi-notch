@@ -5,6 +5,8 @@ import { PageMotion, PanelData, PanelField, FieldChoice, PanelAlert, PanelReleas
 export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay }
 import { FieldRow, Caption, Heading, TextField } from "panel-fields.slint";
 import { RequestCard } from "notch-cards.slint";
+import { DailyData, DailyView, DailyBar, DailyGroup, DailyRow } from "daily.slint";
+export { DailyData, DailyGroup, DailyRow }
 import { SourceIcon, ProviderMark } from "parity-widgets.slint";
 import { Paint, PanelTip, PanelInk, PanelName, PanelPress, PanelButton, PanelRound, PanelToggle, PanelSwitchRow, PanelSwitcher, PanelGroup, PanelSheet, Hair } from "panel-widgets.slint";
 
@@ -47,6 +49,51 @@ component ListRow inherits Rectangle {
         if root.detail != "" : Caption { text: root.detail; }
     }
     ends := HorizontalLayout { x: parent.width - self.width - 20px; y: (parent.height - 32px) / 2; width: self.preferred-width; height: 32px; spacing: 4px; @children }
+}
+
+// A connection. On is one click. Off asks first, in the same row: the height stays and "Keep on" stands
+// where the switch was, so a second click under a resting pointer changes nothing.
+component HookRow inherits ListRow {
+    in property <bool> connected;
+    in property <string> on-detail;
+    in property <string> copy-label;
+    in property <string> copy-value;
+    in-out property <string> asking; // The provider whose question is open.
+    private property <bool> asks: root.asking == root.provider && root.connected;
+    private property <bool> by-key; // Asked with the keyboard: the focus ring shows where it went.
+    private property <bool> back; // The switch takes the focus again after "no".
+    detail: root.asks ? "Nubi will no longer see " + root.text + "." : root.connected ? root.on-detail : "Off. Nubi cannot see " + root.text + ".";
+    if !root.asks : PanelRound { glyph: "copy"; label: root.copy-label; clicked => { PanelData.action("copy", root.copy-value); } }
+    if !root.asks : PanelToggle { label: root.text + " connection"; checked: root.connected;
+        init => { if root.back && root.asking == "" { root.back = false; self.take-focus-as(root.by-key); } }
+        toggled => {
+            if root.connected { root.by-key = self.ringed; root.back = true; root.asking = root.provider; }
+            else { PanelData.action("hooks", root.provider); }
+        } }
+    if root.asks : PanelButton { text: "Turn off"; clicked => { root.asking = ""; PanelData.action("hooks", root.provider); } }
+    if root.asks : PanelButton { text: "Keep on"; init => { self.take-focus-as(root.by-key); } clicked => { root.asking = ""; } }
+}
+
+// Gmail or Slack. The sign-in is in the browser; turning it off asks first, as above.
+component ServiceRow inherits ListRow {
+    in property <string> service;
+    in property <string> state;
+    in property <string> says;
+    in-out property <string> asking;
+    private property <bool> asks: root.asking == root.service && (root.state == "on" || root.state == "again");
+    private property <bool> by-key;
+    private property <bool> back;
+    detail: root.asks ? "Nubi forgets the sign-in and what it read. Your list stays." : root.says;
+    if !root.asks && root.state == "again" : PanelButton { text: "Sign in again"; clicked => { PanelData.action("connect", root.service); } }
+    if root.state == "signing" : PanelButton { text: "Cancel"; clicked => { PanelData.action("disconnect", root.service); } }
+    if !root.asks && root.state != "signing" : PanelToggle { label: root.text + " connection"; enabled: root.state != "missing"; checked: root.state == "on" || root.state == "again";
+        init => { if root.back && root.asking == "" { root.back = false; self.take-focus-as(root.by-key); } }
+        toggled => {
+            if root.state == "off" { PanelData.action("connect", root.service); }
+            else { root.by-key = self.ringed; root.back = true; root.asking = root.service; }
+        } }
+    if root.asks : PanelButton { text: "Turn off"; clicked => { root.asking = ""; PanelData.action("disconnect", root.service); } }
+    if root.asks : PanelButton { text: "Keep on"; init => { self.take-focus-as(root.by-key); } clicked => { root.asking = ""; } }
 }
 
 component SessionRow inherits Rectangle {
@@ -173,7 +220,7 @@ export component ParityPanel inherits Window {
     background: Paint.page; default-font-family: Theme.font; default-font-size: 14px;
     in-out property <int> page: 4;
     in-out property <int> pane;
-    private property <[string]> page-names: ["Inbox", "Sessions", "Usage", "Alerts"];
+    private property <[string]> page-names: ["Inbox", "Sessions", "Usage", "Alerts", "Daily summary"];
     private property <[string]> settings-names: ["General", "Appearance", "Notifications", "Connections", "About"];
     private property <[int]> settings-panes: [0, 1, 4, 6, 7];
     private property <int> settings-index: pane == 0 ? 0 : pane == 1 ? 1 : pane == 4 ? 2 : pane == 7 ? 4 : 3;
@@ -187,6 +234,7 @@ export component ParityPanel inherits Window {
     in-out property <string> confirmation-key;
     in-out property <string> confirmation-action;
     in-out property <string> confirmation-name;
+    private property <string> asking; // "Turn off?" in Connections, one at a time.
     in-out property <[NotchSession]> session-rows;
     in-out property <int> session-count;
     callback pane-changed(int);
@@ -196,10 +244,10 @@ export component ParityPanel inherits Window {
     callback hide-panel();
     callback navigate(int);
     navigate(next) => { if root.dirty && next != 4 { root.leaving-to = next; root.leave-open = true; modal-popup.show(); } else { root.page = next; } }
-    changed pane => { PanelData.settings-y = 0px; root.pane-changed(root.pane); root.enter-page(); }
-    changed page => { PanelData.feed-y = 0px; root.enter-page(); }
+    changed pane => { root.asking = ""; PanelData.settings-y = 0px; root.pane-changed(root.pane); root.enter-page(); }
+    changed page => { root.asking = ""; PanelData.feed-y = 0px; root.enter-page(); if root.page == 5 { DailyData.entered(); } else { DailyData.left(); } }
     changed provider-filter => { root.filter-changed(root.provider-filter); }
-    public function request-close() { if root.dirty { root.leaving-to = -1; root.leave-open = true; modal-popup.show(); } else { root.hide-panel(); } }
+    public function request-close() { root.asking = ""; if root.dirty { root.leaving-to = -1; root.leave-open = true; modal-popup.show(); } else { root.hide-panel(); } }
     public function leave(save: bool) { if save { if !root.persist() { return; } } else { root.discard(); } root.leave-open = false; modal-popup.close(); if root.leaving-to < 0 { root.hide-panel(); } else { root.page = root.leaving-to; } shell.focus(); }
     public function cancel-modal() { root.leave-open = false; root.confirmation-key = ""; PanelData.report-open = false; modal-popup.close(); }
     private property <bool> reporting: PanelData.report-open;
@@ -210,13 +258,16 @@ export component ParityPanel inherits Window {
     private property <length> side: 220px; // Longest name with its icon and count.
     private property <length> column: min(740px, root.width - root.side - 56px); // Readable line length.
     private property <length> left: round((root.width - root.side - root.column) / 2 / 1px) * 1px;
-    private property <int> place: root.page < 4 ? root.page : 4 + root.settings-index;
+    // Place in the side list, apart from the page number: Settings is page 4, the Daily summary page 5 and fifth in the list.
+    private property <int> place: root.page < 4 ? root.page : root.page == 5 ? 4 : 5 + root.settings-index;
+    private property <bool> daily-bar: root.page == 5 && DailyData.stage == "brief";
+    private property <length> daily-foot; // Height of the bar under the Daily summary.
     private property <bool> barred: root.dirty || root.status != "";
-    pure function place-y(index: int) -> length { return index < 4 ? 66px + index * 38px : 266px + (index - 4) * 38px; }
+    pure function place-y(index: int) -> length { return index < 5 ? 66px + index * 38px : 304px + (index - 5) * 38px; }
 
     shell := FocusScope {
         focus-on-tab-navigation: false;
-        key-pressed(event) => { if event.text == Key.Escape { root.request-close(); return accept; } return reject; }
+        key-pressed(event) => { if event.text == Key.Escape { if root.asking != "" { root.asking = ""; } else { root.request-close(); } return accept; } return reject; }
         Rectangle { x: 0px; y: 0px; width: root.side; height: root.height; background: Paint.rail;
             Rectangle { x: parent.width - 1px; y: 0px; width: 1px; height: 100%; background: Paint.line; }
             Image { x: 18px; y: 18px; width: 28px; height: 28px; source: @image-url("../assets/nubi-logo.png"); }
@@ -225,12 +276,12 @@ export component ParityPanel inherits Window {
                 background: Theme.high-contrast ? Theme.acc : Theme.dark ? #ffffff1f : #1d1b1714;
                 animate y { duration: Theme.reduced ? 0ms : 380ms; easing: Kit.settle; } }
             for name[index] in root.page-names : SideItem { x: 10px; y: root.place-y(index); width: parent.width - 21px; text: name;
-                icon: index == 0 ? "inbox" : index == 1 ? "sessions" : index == 2 ? "usage" : "alerts"; selected: root.place == index;
+                icon: index == 0 ? "inbox" : index == 1 ? "sessions" : index == 2 ? "usage" : index == 3 ? "alerts" : "daily"; selected: root.place == index;
                 count: index == 0 ? NotchData.pending-count : index == 1 ? root.session-count : 0; alerting: index == 0;
-                chosen => { root.navigate(index); } }
-            PanelName { x: 21px; y: 238px; height: 24px; text: "Settings"; font-size: 13px; color: Paint.ink-2; }
-            for name[index] in root.settings-names : SideItem { x: 10px; y: root.place-y(index + 4); width: parent.width - 21px; text: name;
-                icon: index == 0 ? "general" : index == 1 ? "appearance" : index == 2 ? "notify" : index == 3 ? "hooks" : "about"; selected: root.place == index + 4;
+                chosen => { root.navigate(index == 4 ? 5 : index); } }
+            PanelName { x: 21px; y: 276px; height: 24px; text: "Settings"; font-size: 13px; color: Paint.ink-2; }
+            for name[index] in root.settings-names : SideItem { x: 10px; y: root.place-y(index + 5); width: parent.width - 21px; text: name;
+                icon: index == 0 ? "general" : index == 1 ? "appearance" : index == 2 ? "notify" : index == 3 ? "hooks" : "about"; selected: root.place == index + 5;
                 tinted: true; tint: Kit.tint(index == 0 ? 6 : index == 1 ? 3 : index == 2 ? 4 : index == 3 ? 0 : 5);
                 chosen => { root.pane = root.settings-panes[index]; root.navigate(4); } }
             PanelSwitchRow { x: 10px; y: parent.height - 48px; width: parent.width - 21px; text: "Do not disturb"; checked: root.dnd; reveals: false; clicked => { PanelData.action("dnd", ""); }
@@ -241,16 +292,17 @@ export component ParityPanel inherits Window {
             // The title reveals upward out of a mask, ahead of the content.
             Rectangle { x: root.left; y: 26px; width: root.column; height: 36px; clip: true;
                 HorizontalLayout { x: 0px; y: 32px * (1 - PageMotion.reveal(0px, 40, 360)); width: parent.width; height: 36px; spacing: 10px; alignment: start;
-                    Heading { text: root.page < 4 ? root.page-names[root.page] : root.pane == 5 ? "DeskTime" : root.settings-names[root.settings-index]; }
+                    Heading { text: root.page < 4 ? root.page-names[root.page] : root.page == 5 ? "Daily summary" : root.settings-names[root.settings-index]; }
                     Caption { wrap: no-wrap; height: 40px; font-size: 14px; text: root.page == 0 ? (NotchData.pending-count > 0 ? NotchData.pending-count + " waiting" : "")
-                        : root.page == 2 ? PanelData.usage-age : root.page == 3 && PanelData.alerts.length >= 50 ? "Latest 50" : ""; }
+                        : root.page == 2 ? PanelData.usage-age : root.page == 3 && PanelData.alerts.length >= 50 ? "Latest 50" : root.page == 5 ? DailyData.date : ""; }
                 }
             }
             if root.page == 1 : PanelSwitcher { x: root.left + root.column - self.width; y: 28px; labels: ["All", "Claude", "Codex"]; selected <=> root.provider-filter; }
             if root.page == 2 : PanelButton { x: root.left + root.column - self.width; y: 28px; reveals: false; text: NotchData.refreshing ? "Refreshing…" : "Refresh"; enabled: !NotchData.refreshing; clicked => { PanelData.action("refresh", ""); } }
             if root.page == 3 : PanelButton { x: root.left + root.column - self.width; y: 28px; reveals: false; text: "Show a test alert"; clicked => { PanelData.action("test", ""); } }
 
-            if root.page != 4 : feed := Flickable { x: 0px; y: 80px + root.rise; width: parent.width; height: parent.height - 80px; opacity: root.arrived; content-y <=> PanelData.feed-y; content-width: self.width; content-height: feed-items.preferred-height;
+            // On the Daily summary the mouse selects text; the wheel scrolls.
+            if root.page != 4 : feed := Flickable { mouse-drag-pan-enabled: root.page != 5; x: 0px; y: 80px + root.rise; width: parent.width; height: parent.height - 80px - (root.daily-bar ? root.daily-foot : 0px); opacity: root.arrived; content-y <=> PanelData.feed-y; content-width: self.width; content-height: feed-items.preferred-height;
                 private property <length> request-y: NotchData.focus-y;
                 private property <length> control-y: PanelData.focus-y;
                 function reveal(at: length) {
@@ -259,6 +311,11 @@ export component ParityPanel inherits Window {
                 }
                 changed request-y => { if root.page <= 1 { self.reveal(self.request-y); } }
                 changed control-y => { if self.control-y >= 0px && !PanelData.report-open { self.reveal(self.control-y); PanelData.focus-y = -1px; } }
+                // A line the person adds goes to the end: show it.
+                private property <int> own: DailyData.own-count;
+                private property <int> had: DailyData.own-count;
+                changed own => { if self.own > self.had && root.daily-bar { self.content-y = min(0px, self.height - self.content-height); } self.had = self.own; }
+                init => { self.had = self.own; }
                 feed-items := VerticalLayout { x: root.left; width: root.column; padding-bottom: 28px; spacing: 12px;
                     if PanelData.pipe-error != "" : Problem { text: PanelData.pipe-error; }
                     if NotchData.request-error != "" : Problem { text: NotchData.request-error; }
@@ -272,6 +329,13 @@ export component ParityPanel inherits Window {
                         for session[i] in root.session-rows : SessionRow { session: session; first: i == 0;
                             close => { root.confirmation-name = session.name; root.confirmation-key = session.key; root.confirmation-action = "close"; modal-popup.show(); } }
                     }
+                    if root.page == 5 && DailyData.stage == "idle" : VerticalLayout {
+                        Empty { height: 180px; icon: "daily"; title: "What did you do today?"; text: "Nubi collects it from Claude, Codex and git on this PC."; }
+                        HorizontalLayout { alignment: center; PanelButton { text: "Show today"; primary: true; clicked => { DailyData.show-today(); } } }
+                    }
+                    if root.page == 5 && DailyData.stage == "loading" : Empty { icon: "daily"; title: "Looking at your day…"; }
+                    if root.page == 5 && DailyData.stage == "empty" : Empty { icon: "daily"; title: "Nothing to sum up yet"; text: "Work with Claude or Codex and your git commits show up here."; }
+                    if root.page == 5 && DailyData.stage == "brief" : DailyView { }
                     if root.page == 2 && NotchData.refresh-error != "" : Problem { text: NotchData.refresh-error; }
                     if root.page == 2 : VerticalLayout { spacing: 12px; for provider in NotchData.providers : Meter { provider: provider; } }
                     if root.page == 2 && NotchData.providers.length == 0 : Empty { icon: "usage"; title: "Loading usage…"; }
@@ -291,30 +355,29 @@ export component ParityPanel inherits Window {
                 }
             }
 
+            if root.daily-bar : DailyBar { x: 0px; y: parent.height - self.height; width: parent.width; left: root.left; column: root.column; opacity: root.arrived;
+                init => { root.daily-foot = self.height; } changed height => { root.daily-foot = self.height; } }
             if root.page == 4 : settings := Flickable { x: 0px; y: 80px + root.rise; width: parent.width; height: parent.height - 80px; opacity: root.arrived; content-y <=> PanelData.settings-y; content-width: self.width; content-height: settings-items.preferred-height;
                 settings-items := VerticalLayout { x: root.left; width: root.column; padding-bottom: root.barred ? 96px : 28px;
-                    if root.pane == 5 : PanelGroup {
-                        ListRow { first: true; text: "Status · Not connected"; detail: "DeskTime connection is unavailable in this build. Configuration below is saved now."; }
-                        ListRow { text: "Last read: Never"; detail: "Browser session: Not received · Last error: Integration unavailable";
-                            PanelButton { text: "Log in with email"; enabled: false; } PanelButton { text: "Use browser"; enabled: false; } PanelButton { text: "Read now"; enabled: false; } }
-                        ListRow { text: "Browser extension"; detail: "Open chrome://extensions (edge://extensions in Edge), enable Developer mode, choose Load unpacked, then select the unzipped extension folder.";
-                            PanelButton { text: "Download"; clicked => { PanelData.action("extension-download", ""); } } PanelButton { text: "Open folder"; clicked => { PanelData.action("extension-folder", ""); } } }
-                    }
-                    if root.pane == 5 : Rectangle { height: 14px; }
                     for field[i] in PanelData.fields : FieldRow { field: field; top: i == 0; }
                     if root.pane == 6 : PanelGroup {
-                        ListRow { first: true; provider: "claude"; text: "Claude"; detail: PanelData.claude-hooks ? "Nubi sees your Claude sessions and requests" : "Off. Nubi cannot see Claude.";
-                            PanelRound { glyph: "copy"; label: "Copy the path of Claude's settings file"; clicked => { PanelData.action("copy", "~/.claude/settings.json"); } }
-                            PanelToggle { label: "Claude connection"; checked: PanelData.claude-hooks; toggled => { PanelData.action("hooks", "claude"); } } }
-                        ListRow { provider: "codex"; text: "Codex"; detail: PanelData.codex-hooks ? "One more step: type /hooks in Codex once and allow Nubi" : "Off. Nubi cannot see Codex.";
-                            PanelRound { glyph: "copy"; label: PanelData.codex-hooks ? "Copy /hooks" : "Copy the path of Codex's settings file"; clicked => { PanelData.action("copy", PanelData.codex-hooks ? "/hooks" : "$CODEX_HOME/hooks.json"); } }
-                            PanelToggle { label: "Codex connection"; checked: PanelData.codex-hooks; toggled => { PanelData.action("hooks", "codex"); } } }
-                        if root.show-desktime : ListRow { text: "DeskTime"; detail: "Your DeskTime hours in the notch";
-                            if PanelData.desktime-tab : PanelButton { text: "Settings"; quiet: true; clicked => { root.pane = 5; } }
-                            PanelToggle { label: "DeskTime tab"; checked: PanelData.desktime-tab; toggled => { PanelData.action("desktime-tab", ""); } } }
+                        HookRow { first: true; provider: "claude"; text: "Claude"; connected: PanelData.claude-hooks; asking <=> root.asking;
+                            on-detail: "Nubi sees your Claude sessions and requests";
+                            copy-label: "Copy the path of Claude's settings file"; copy-value: "~/.claude/settings.json"; }
+                        HookRow { provider: "codex"; text: "Codex"; connected: PanelData.codex-hooks; asking <=> root.asking;
+                            on-detail: "One more step: type /hooks in Codex once and allow Nubi";
+                            copy-label: PanelData.codex-hooks ? "Copy /hooks" : "Copy the path of Codex's settings file";
+                            copy-value: PanelData.codex-hooks ? "/hooks" : "$CODEX_HOME/hooks.json"; }
                     }
                     if root.pane == 6 : HorizontalLayout { padding-left: 20px; padding-right: 20px; padding-top: 12px;
                         Caption { text: PanelData.development ? "This is a test version, so it leaves your Claude and Codex settings alone." : "Turning one on adds a few lines to its settings file. Turning it off takes them out again."; } }
+                    if root.pane == 6 : Rectangle { height: 20px; }
+                    if root.pane == 6 : PanelGroup {
+                        ServiceRow { first: true; service: "gmail"; text: "Gmail"; state: PanelData.gmail-state; says: PanelData.gmail-detail; asking <=> root.asking; }
+                        ServiceRow { service: "slack"; text: "Slack"; state: PanelData.slack-state; says: PanelData.slack-detail; asking <=> root.asking; }
+                    }
+                    if root.pane == 6 : HorizontalLayout { padding-left: 20px; padding-right: 20px; padding-top: 12px;
+                        Caption { text: "Mail and messages stay on this PC and never go to Claude or Codex. Nubi never sends a mail: it opens Gmail filled in, and you press Send."; } }
                     if root.pane == 7 : PanelGroup {
                         ListRow { first: true; text: "Nubi"; detail: "Version " + root.app-version;
                             PanelButton { text: "What's new"; quiet: true; clicked => { PanelData.action("release-notes", ""); } }
@@ -360,7 +423,6 @@ export component ParityPanel inherits Window {
         }
         TipLayer { x: 0px; y: 0px; width: root.width; height: root.height; }
     }
-    private property <bool> show-desktime: false;
     // Page switch: the title, then the content, arrive once (PageMotion in panel-data.slint).
     private property <float> arrived: PageMotion.reveal(0px, 80, 380);
     private property <length> rise: 12px * (1 - root.arrived);

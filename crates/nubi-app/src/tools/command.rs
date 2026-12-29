@@ -23,7 +23,7 @@ pub enum Action {
     Problem(String),
 }
 
-const NAMES: [(&str, Action); 19] = [
+const NAMES: [(&str, Action); 21] = [
     ("clipboard", Action::Open(0)),
     ("history", Action::Open(0)),
     ("calculator", Action::Open(1)),
@@ -41,6 +41,8 @@ const NAMES: [(&str, Action); 19] = [
     ("pick", Action::Pick),
     ("system", Action::Open(7)),
     ("monitor", Action::Open(7)),
+    ("daily summary", Action::Open(10)),
+    ("summary", Action::Open(10)),
     ("files", Action::Open(8)),
     ("shelf", Action::Open(8)),
 ];

@@ -1,5 +1,5 @@
 //! Host boundary for domain services. Implementations marshal UI work to their event loop.
-use crate::protocol::{BrowserMsg, BrowserReply, HookMsg, Reply};
+use crate::protocol::{HookMsg, Reply};
 use crate::state::Inner;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -14,7 +14,6 @@ pub trait Host: Clone + Send + Sync + 'static {
     fn version(&self) -> String;
     fn emit_state(&self);
     fn on_hook(&self, message: &HookMsg) -> bool;
-    fn on_browser(&self, message: BrowserMsg) -> BrowserReply;
     fn add_pending(&self, message: &HookMsg, reply: oneshot::Sender<Reply>, ttl_ms: u64) -> u64;
     fn pending_tick(&self, id: u64, step_ms: u64, hard_ms: u64) -> bool;
     fn remove_pending(&self, id: u64, timed_out: bool);

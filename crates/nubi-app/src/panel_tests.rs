@@ -12,6 +12,12 @@ use slint::platform::{
 };
 use std::cell::Cell;
 
+#[path = "crash_form_tests.rs"]
+mod crash_form;
+
+#[path = "daily_tests.rs"]
+mod daily_page;
+
 struct Offscreen(Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>);
 impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
@@ -130,19 +136,20 @@ fn rail_icon_press_changes_button_color_and_release_restores_it() {
     panel.show().unwrap();
     let window = windows.borrow()[0].clone();
     window.set_size(slint::PhysicalSize::new(1100, 760));
-    let position = slint::LogicalPosition::new(180., 284.);
+    // "General", the selected item.
+    let position = slint::LogicalPosition::new(180., 322.);
     let button_pixel = || {
         slint::platform::update_timers_and_animations();
         let snapshot = panel.window().take_snapshot().unwrap();
         let width = snapshot.width() as usize;
-        snapshot.as_slice()[284 * width + 180]
+        snapshot.as_slice()[322 * width + 180]
     };
     window.dispatch_event(WindowEvent::PointerMoved { position });
     let before = button_pixel();
     let mut plain = 0;
     let snapshot = panel.window().take_snapshot().unwrap();
     for x in [4u32, 215] {
-        plain = plain.max(snapshot.as_slice()[(284 * snapshot.width() + x) as usize].r);
+        plain = plain.max(snapshot.as_slice()[(322 * snapshot.width() + x) as usize].r);
     }
     assert!(before.r > plain + 10, "the selected item stands out from the rail");
     let press = WindowEvent::PointerPressed {
@@ -207,6 +214,7 @@ fn fixture() -> (
         sounds: false,
         toast_when_fullscreen: false,
         follow_quiet_time: false,
+        follow_screen: false, // The list with every screen.
         questions_mode: "full".into(),
         quiet_start: Some(22),
         quiet_end: None,
@@ -490,42 +498,21 @@ fn compiled_workflows(check_escape: bool) {
             .contains("@1")
     );
 
-    // The compiled calendar's emitted year-month-day shape is accepted and normalized.
-    panel.set_page(4);
-    panel.set_pane(5);
     panel
         .global::<PanelData>()
-        .invoke_picked_date("holidays".into(), 2027, 1, 9);
-    assert_eq!(
-        state.borrow().draft.value("holidays"),
-        json!(["2027-01-09"])
-    );
-    panel
-        .global::<PanelData>()
-        .invoke_edit("start_of_day".into(), "08:17".into());
-    panel
-        .global::<PanelData>()
-        .invoke_edit("start_of_day".into(), "m:23".into());
-    assert_eq!(state.borrow().draft.value("start_of_day"), "08:23");
-    panel
-        .global::<PanelData>()
-        .invoke_edit("start_of_day".into(), "".into());
-    assert_eq!(state.borrow().draft.value("start_of_day"), "");
-    panel
-        .global::<PanelData>()
-        .invoke_edit("daily_target".into(), "00:00".into());
+        .invoke_edit("takeover_secs".into(), "1".into());
     assert!(!panel.invoke_persist());
     assert_eq!(registrations.get(), 0);
     panel
         .global::<PanelData>()
-        .invoke_edit("daily_target".into(), "08:35".into());
+        .invoke_edit("takeover_secs".into(), "30".into());
     panel.set_pane(0);
     panel
         .global::<PanelData>()
         .invoke_edit("launch_hotkey".into(), "Ctrl+Shift+Y".into());
     with(&host, |s| {
         s.settings.notch_along = 0.77;
-        s.settings.day_targets.insert(3, "06:17".into());
+        s.settings.notch_solid = 61;
         s.settings.sounds = false;
     });
     state.borrow_mut().tick(&panel, &host, &notch);
@@ -535,8 +522,8 @@ fn compiled_workflows(check_escape: bool) {
             .draft
             .merged(&with(&host, |s| s.settings.clone()))
             .unwrap()
-            .day_targets[&3],
-        "06:17"
+            .notch_solid,
+        61
     );
     panel.invoke_navigate(2);
     assert!(panel.get_leave_open());
@@ -1164,11 +1151,9 @@ fn a_shortcut_row_has_one_switch_for_its_keys() {
 /// Every setting that had a control still has one, on its own row or as part of another.
 #[test]
 fn no_setting_lost_its_control() {
-    for key in ["providers", "auto_start", "auto_update", "launcher_enabled", "launch_hotkey", "agents_hotkey", "monitor", "edge", "notch_on_hover", "theme", "accent",
+    for key in ["providers", "auto_start", "auto_update", "launcher_enabled", "launch_hotkey", "agents_hotkey", "notch_hotkey", "monitor", "follow_screen", "apps_follow", "edge", "notch_on_hover", "theme", "accent",
         "notch_theme", "notch_surface", "notch_solid", "notch_own", "notch_accent", "reduce_motion", "lyrics_online", "sounds", "notifications_inside_notch", "toast_when_fullscreen", "dnd_hotkey",
-        "quiet_start", "quiet_end", "follow_quiet_time", "questions_mode", "takeover_secs", "request_popup_secs", "dt_views", "dt_rows_day",
-        "dt_rows_week", "dt_rows_month", "dt_notes", "dt_glance", "dt_glance_kind", "dt_alert_target", "daily_target", "end_of_day", "start_of_day",
-        "work_days", "holidays", "half_days"] {
+        "quiet_start", "quiet_end", "follow_quiet_time", "questions_mode", "takeover_secs", "request_popup_secs", "daily_at", "remember_day"] {
         assert!(settings::SPECS.iter().any(|spec| spec.key == key), "{key}");
     }
 }
@@ -1179,9 +1164,12 @@ fn the_screen_picture_sets_monitor_and_edge() {
     use crate::ui_test::*;
     let (panel, _runtime) = settings_panel(1);
     let owner = Panel::new(&Settings::default());
-    let draft = Draft::new(&Settings::default());
+    let follows = Draft::new(&Settings::default());
+    let draft = Draft::new(&Settings { follow_screen: false, ..Settings::default() });
     let spec = settings::SPECS.iter().find(|spec| spec.key == "edge").unwrap();
     let screens = ["Dell".to_string(), "LG".to_string()];
+    assert_eq!(settings::row(spec, &follows, &screens).choices.row_count(), 1, "a notch that follows has no screen of its own");
+    assert!(settings::offered("follow_screen", &draft, 2) && !settings::offered("follow_screen", &draft, 1));
     let data = panel.global::<PanelData>();
     data.set_fields(settings::model(vec![settings::row(spec, &draft, &screens)]));
     let edits = Rc::new(RefCell::new(Vec::new()));
@@ -1290,14 +1278,14 @@ fn the_window_renders_every_page_state_and_size() {
         named.activity = "Running cargo test".into();
         s.sessions.get_mut("codex:session-3").unwrap().action_error = Some("The terminal for this session is closed.".into());
     });
-    let names = ["inbox", "sessions", "usage", "alerts", "general", "appearance", "notifications", "desktime", "connections", "about"];
+    let names = ["inbox", "sessions", "usage", "alerts", "general", "appearance", "notifications", "connections", "about"];
     for dark in [true, false] {
         with(&host, |s| s.settings.theme = if dark { "dark" } else { "light" }.into());
         let theme = if dark { "dark" } else { "light" };
         for (index, name) in names.into_iter().enumerate() {
             let index = index as i32;
             panel.set_page(index.min(4));
-            panel.set_pane([0, 1, 4, 5, 6, 7][(index - 4).max(0) as usize]);
+            panel.set_pane([0, 1, 4, 6, 7][(index - 4).max(0) as usize]);
             state.borrow_mut().tick(&panel, &host, &notch);
             panel.global::<Theme>().set_reduced(true);
             shot(&format!("{name}-{theme}"), 1100, 760);
@@ -1351,6 +1339,8 @@ fn the_window_renders_every_page_state_and_size() {
         shot(&format!("connections-on-{theme}"), 1100, 760);
         panel.set_page(4);
         panel.set_pane(1);
+        // Screens have names only when the notch does not follow.
+        state.borrow_mut().draft.edit("follow_screen", false.into());
         state.borrow_mut().set_monitors(&panel, vec!["DELL U2723QE".into(), "Built-in display".into(), "LG ULTRAWIDE".into()]);
         panel.global::<Theme>().set_reduced(true);
         shot(&format!("screens-{theme}"), 1100, 760);
@@ -1358,6 +1348,7 @@ fn the_window_renders_every_page_state_and_size() {
         window.set_size(slint::PhysicalSize::new(1100, 760));
         person::tab_to(&panel, "LG ULTRAWIDE: Left");
         shot(&format!("screens-focus-{theme}"), 1100, 760);
+        state.borrow_mut().draft.edit("follow_screen", true.into());
         state.borrow_mut().set_monitors(&panel, vec!["Display 1".into()]);
         panel.set_pane(4);
         data.invoke_edit("quiet_start".into(), "on".into());
@@ -1413,18 +1404,6 @@ fn the_window_renders_every_page_state_and_size() {
         shot(&format!("time-12h-{theme}"), 1100, 760);
         person::key(&panel, Key::Escape);
         data.set_clock_24(true);
-        panel.invoke_discard();
-        panel.set_pane(5);
-        person::settle(&panel);
-        person::tab_to(&panel, "Add a date: Holidays");
-        person::key(&panel, " ");
-        shot(&format!("calendar-{theme}"), 1100, 760);
-        person::key(&panel, Key::Escape);
-        for day in ["2027-01-01", "2027-01-26", "2027-08-15", "2027-10-02", "2027-12-25", "2027-12-26"] {
-            data.invoke_edit("holidays".into(), day.into());
-        }
-        panel.global::<Theme>().set_reduced(true);
-        shot(&format!("dates-{theme}"), 1100, 760);
         panel.invoke_discard();
         data.set_report_open(true);
         person::settle(&panel);
@@ -1580,3 +1559,9 @@ fn still_pointer_in_the_window() {
     assert!(tried >= 15, "only {tried} controls were tried");
     assert!(moved.is_empty(), "{} of {tried} moved away\n{}", moved.len(), moved.join("\n"));
 }
+
+#[path = "panel_hooks_tests.rs"]
+mod hooks;
+
+#[path = "panel_choice_tests.rs"]
+mod choices;

@@ -46,10 +46,7 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
                 let enabled=with(&services.host,|s|!*s.hooks.get(key.as_str()).unwrap_or(&false));
                 nubi_core::hooks_config::set_enabled(&key,enabled).map(|()|{with(&services.host,|s|{s.hooks.insert(key.to_string(),enabled);});services.host.emit_state();})
             },
-            "desktime-tab"=>{
-                let mut settings=with(&services.host,|s|s.settings.clone());settings.desktime_tab = !settings.desktime_tab;
-                services.host.save_settings(settings)
-            },
+            "connect"|"disconnect"=>crate::today::action(&services.host,&key,action=="connect"),
             "jump"|"new"|"compact"|"cancel-compact"|"close"=>{
                 let host=services.host.clone();let key=key.to_string();let action=action.to_string();let weak=weak.clone();
                 std::thread::spawn(move||{let result=crate::notch::actions::session_action(&host,&key,&action);if let Err(error)=&result {with(&host,|s|{if let Some(session)=s.sessions.get_mut(&key){session.action_error=Some(error.clone());}});host.emit_state();}let _=weak.upgrade_in_event_loop(move|panel|panel.global::<PanelData>().set_action_status(result.err().unwrap_or_default().into()));});Ok(())
@@ -84,11 +81,6 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
             },
             "report-draft"=>{if let Ok(Value::Object(fields))=serde_json::from_str(&key){let mut state=owner.borrow_mut();state.report.extend(fields);state.sync_report();data.set_report_fields(true);data.set_report_status("Check the draft, then open it on GitHub.".into());}Ok(())},
             "open-report"=>{nubi_core::report::open_report(owner.borrow().report.clone());data.set_report_open(false);Ok(())},
-            "extension-download"=>open("https://github.com/hitraj2003/nubi-notch/releases/latest/download/nubi-desktime-extension.zip"),
-            "extension-folder"=>{
-                let folder=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("desktime-extension"))).filter(|p|p.is_dir()).or_else(||{let p=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension");p.is_dir().then_some(p)});
-                folder.ok_or("The extension folder is missing. Download the extension and unzip it.".into()).and_then(|path|open(&path.to_string_lossy()))
-            },
             _=>Err("Unknown panel action".into()),
         };
         if let Err(error)=result{panel.set_status(error.clone().into());data.set_action_status(error.into());}
@@ -102,13 +94,6 @@ pub(crate) fn session_path(host: &NativeHost, key: &str) -> Option<String> {
             .get(key)
             .and_then(|session| session.cwd.clone())
     })
-}
-fn open(target: &str) -> Result<(), String> {
-    std::process::Command::new("explorer")
-        .arg(target)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 pub fn release_rows(value: &Value) -> Vec<PanelRelease> {
     value
@@ -175,6 +160,8 @@ pub fn report_rows(values: &Map<String, Value>) -> Vec<PanelField> {
         ("setup", "Your setup (filled in by Nubi)", "textarea", &[][..]),
     ]
     .into_iter()
+    // Only a crash report has this one.
+    .chain(values.contains_key("logs").then_some(("logs", "What Nubi wrote down when it closed", "textarea", &[][..])))
     .map(|(key, label, kind, options)| {
         let value = values
             .get(key)

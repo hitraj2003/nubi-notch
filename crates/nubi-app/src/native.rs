@@ -273,6 +273,24 @@ impl NativeWindow {
         Some((contains_screen(self.window, cursor.x, cursor.y), (cursor.x, cursor.y)))
     }
 
+    /// Whether a point on the screen is within `far` logical pixels of the window.
+    pub fn near(&self, at: (i32, i32), far: f64) -> bool {
+        let mut area = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: `area` is live; a window that is gone gives 0.
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.window, &mut area) } == 0 {
+            return true;
+        }
+        let far = (far * f64::from(unsafe { GetDpiForWindow(self.window) }.max(96)) / 96.) as i32;
+        (area.left - far..=area.right + far).contains(&at.0) && (area.top - far..=area.bottom + far).contains(&at.1)
+    }
+
+    /// The window in front is a dialog of this one.
+    pub fn owns_front(&self) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow, GW_OWNER};
+        // SAFETY: only reads; no window gives no owner.
+        unsafe { GetWindow(GetForegroundWindow(), GW_OWNER) == self.window }
+    }
+
     pub fn focused(&self) -> bool {
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == self.window }
     }

@@ -3,6 +3,7 @@ use super::*;
 use crate::{updater, NotchUpdate};
 
 pub(crate) fn connect_update(ui: &NotchWindow, host: NativeHost, runtime: tokio::runtime::Handle) {
+    super::notice::connect(ui, host.clone());
     let data = ui.global::<NotchData>();
     let owner = host.clone();
     data.on_update_dismiss(move |id| {
@@ -49,6 +50,7 @@ impl Notch {
     }
 
     pub(crate) fn update_notice(&mut self, ui: &NotchWindow) {
+        self.sync_notice(ui);
         let data = ui.global::<NotchData>();
         let version = updater::waiting_version(&self.host).unwrap_or_default();
         if data.get_update_version() != version.as_str() {

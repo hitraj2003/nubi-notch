@@ -18,7 +18,7 @@ fn live_clipboard_listener_sees_text_copied_by_another_app() {
     let end = Instant::now() + Duration::from_secs(3);
     let mut got = None;
     while Instant::now() < end {
-        if let Ok(next) = listener.updates.recv_timeout(Duration::from_millis(200)) { if next == target { got = Some(next); break; } }
+        if let Ok(super::clipboard::Update::Copied(next)) = listener.updates.recv_timeout(Duration::from_millis(200)) { if next == target { got = Some(next); break; } }
     }
     powershell(&format!("Set-Clipboard -Value '{}'", saved.replace('\'', "''")));
     assert_eq!(got, Some(target));

@@ -118,7 +118,7 @@ component TimeField inherits Rectangle {
             FocusScope { focus-on-tab-navigation: false;
             capture-key-pressed(event) => { if event.text == Key.Escape { picker.close(); pick.take-focus(); return accept; } return reject; }
             PanelSheet { x: 0px; y: 0px; width: 100%; height: 100%;
-                PanelName { x: 0px; y: 14px; width: 100%; height: 24px; text: root.key == "quiet_start" ? "Quiet from" : "Quiet until"; horizontal-alignment: center; }
+                PanelName { x: 0px; y: 14px; width: 100%; height: 24px; text: root.key == "quiet_start" ? "Quiet from" : root.key == "quiet_end" ? "Quiet until" : "Summary at"; horizontal-alignment: center; }
                 Rectangle { x: 14px; y: 46px + 72px; width: parent.width - 28px; height: 36px; border-radius: 12px; background: Paint.raised; }
                 HorizontalLayout { x: 0px; y: 46px; height: 180px; width: parent.width; alignment: center;
                     hour-wheel := TimeWheel { label: "Hour"; minimum: PanelData.clock-24 ? 0 : 1; maximum: PanelData.clock-24 ? 23 : 12;
@@ -176,7 +176,8 @@ component ScreenPicture inherits Rectangle {
     }
     if root.name != "" : Caption { x: 0px; y: 100px; width: 100%; height: 20px; text: root.name; horizontal-alignment: center; wrap: no-wrap; overflow: elide; color: root.here ? Theme.ink : Paint.ink-2; }
 }
-component Dropdown inherits Rectangle {
+export component Dropdown inherits Rectangle {
+    in property <bool> up; // Opens upward, at the bottom of the window.
     in property <[string]> model;
     in property <int> current-index;
     in property <bool> enabled: true;
@@ -222,7 +223,7 @@ component Dropdown inherits Rectangle {
             root.selected(index, option);
         }
     }
-    list := PopupWindow { x: root.width - max(root.width, 160px); y: root.height + 6px; width: max(root.width, 160px);
+    list := PopupWindow { x: root.width - max(root.width, 160px); y: root.up ? -self.height - 6px : root.height + 6px; width: max(root.width, 160px);
         height: min(10px + root.model.length * 32px, 268px);
         close-policy: close-on-click-outside; forward-focus: menu-keys;
         menu-keys := FocusScope {
@@ -234,14 +235,15 @@ component Dropdown inherits Rectangle {
                 if event.text == Key.DownArrow || event.text == Key.UpArrow || event.text == Key.Home || event.text == Key.End {
                     root.highlighted-index = event.text == Key.Home ? 0 : event.text == Key.End ? root.model.length - 1
                         : clamp(root.highlighted-index + (event.text == Key.DownArrow ? 1 : -1), 0, root.model.length - 1);
-                    scroll.content-y = min(max(scroll.content-y, 10px + (root.highlighted-index + 1) * 32px - scroll.height), root.highlighted-index * 32px);
+                    // content-y is negative once scrolled.
+                    scroll.content-y = max(min(scroll.content-y, scroll.height - 10px - (root.highlighted-index + 1) * 32px), -root.highlighted-index * 32px);
                     return accept;
                 }
                 return reject;
             }
         PanelSheet { x: 0px; y: 0px; width: 100%; height: 100%; border-radius: 18px; clip: true;
             scroll := Flickable { width: 100%; height: 100%; content-width: self.width; content-height: items.preferred-height;
-                init => { self.content-y = clamp(root.highlighted-index * 32px - 100px, 0px, max(0px, self.content-height - self.height)); }
+                init => { self.content-y = -clamp(root.highlighted-index * 32px - 100px, 0px, max(0px, self.content-height - self.height)); }
             items := VerticalLayout { padding: 5px;
                 for option[i] in root.model : Rectangle { height: 32px; border-radius: 13px;
                     // Selected option: accent-tinted row instead of a checkmark (owner, 2026-11-28).
@@ -249,8 +251,10 @@ component Dropdown inherits Rectangle {
                         ? (Theme.high-contrast ? Theme.acc : Theme.acc.transparentize(item.pressed ? 0.62 : item.has-hover || i == root.highlighted-index ? 0.70 : 0.78))
                         : item.pressed || item.has-hover || i == root.highlighted-index ? Paint.raised : transparent;
                     animate background { duration: Theme.reduced ? 0ms : 180ms; }
-                    PanelInk { x: 11px; y: 0px; width: parent.width - 22px; height: 100%; text: option; font-weight: i == root.current-index ? 600 : 400; font-size: 14px; overflow: elide;
-                        color: i == root.current-index && Theme.high-contrast ? Theme.acc-ink : Theme.ink; }
+                    // Text, not PanelInk: only the builtin can be hidden from screen readers.
+                    Text { x: 11px; y: 0px; width: parent.width - 22px; height: 100%; text: option; font-family: Theme.font; vertical-alignment: center; font-weight: i == root.current-index ? 600 : 400; font-size: 14px; overflow: elide;
+                        color: i == root.current-index && Theme.high-contrast ? Theme.acc-ink : Theme.ink;
+                        accessible-role: none; } // The row says it; twice would give two boxes.
                     accessible-role: button; accessible-label: option;
                     accessible-action-default => { root.select-option(i); }
                     item := TouchArea { width: 100%; height: 100%; mouse-cursor: pointer; clicked => { root.select-option(i); } }
@@ -304,18 +308,23 @@ export component TextField inherits Well {
     in property <string> label;
     in property <string> placeholder;
     in property <bool> multiline;
+    in property <bool> reveals: true; // Scrolls the page to it when it gets the keyboard.
     callback edited();
+    callback accepted();
     min-height: 32px; focused: input.has-focus;
     PanelInk { visible: root.text == ""; x: 12px; y: root.multiline ? 9px : 0px; width: parent.width - 24px; height: root.multiline ? self.preferred-height : parent.height; text: root.placeholder; color: Paint.ink-2; overflow: elide; }
     input := TextInput { x: 12px; y: root.multiline ? 9px : 0px; width: parent.width - 24px; height: root.multiline ? parent.height - 18px : parent.height;
         text <=> root.text; font-family: Theme.font; font-size: 14px; color: Theme.ink; selection-background-color: Theme.acc.transparentize(0.6);
         vertical-alignment: root.multiline ? top : center; wrap: root.multiline ? word-wrap : no-wrap; single-line: !root.multiline;
-        changed has-focus => { if self.has-focus { PanelData.focus-y = self.absolute-position.y; } }
-        accessible-label: root.label; edited => { root.edited(); } }
+        // The line with the caret: the top of a long text would make the page jump away from the click.
+        property <length> caret;
+        cursor-position-changed(position) => { self.caret = position.y; if self.has-focus && root.reveals && root.multiline { PanelData.focus-y = self.absolute-position.y + position.y; } }
+        changed has-focus => { if self.has-focus && root.reveals { PanelData.focus-y = self.absolute-position.y + (root.multiline ? self.caret : 0px); } }
+        accessible-label: root.label; edited => { root.edited(); } accepted => { root.accepted(); } }
     forward-focus: input;
 }
 // One of several values that can all be on.
-component Choice inherits PanelPress {
+export component Choice inherits PanelPress {
     in property <string> text;
     callback toggled();
     private property <color> ink: Theme.high-contrast && root.checked ? Theme.acc-ink : root.checked ? Theme.ink : Paint.ink-2;
@@ -443,9 +452,10 @@ export component FieldRow inherits Rectangle {
                         PanelInk { text: "to"; color: Paint.ink-2; }
                         TimeField { key: "quiet_end"; label: "end time"; hour: root.field.end-hour; minute: root.field.end-minute; }
                     }
+                    if root.field.kind == "clock" && root.field.checked : TimeField { key: root.field.key; label: "summary time"; hour: root.field.hour; minute: root.field.minute; }
                     if root.field.kind == "bool" : PanelToggle { checked: root.field.checked; label: root.field.label; enabled: root.field.enabled;
                         toggled(on) => { PanelData.edit(root.field.key,on ? "true" : "false"); } }
-                    if root.field.kind == "shortcut" || root.field.kind == "hour" : PanelToggle { label: root.field.label; checked: root.field.checked;
+                    if root.field.kind == "shortcut" || root.field.kind == "hour" || root.field.kind == "clock" : PanelToggle { label: root.field.label; checked: root.field.checked;
                         toggled(on) => { PanelData.edit(root.field.key, on ? "on" : "off"); } }
                     if root.field.kind == "place" : HorizontalLayout { spacing: 14px;
                         for screen in root.field.choices : ScreenPicture { name: root.field.choices.length > 1 ? screen.label : ""; edge: root.field.selected; here: screen.selected;

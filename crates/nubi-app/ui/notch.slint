@@ -3,20 +3,22 @@ export { NativeAlert } from "alert.slint";
 export { Theme, Skin } from "theme.slint";
 export { IconFrames } from "icons.slint";
 export { NativeLauncher } from "runtime.slint";
-export { ParityPanel } from "panel.slint";
+export { ParityPanel, DailyData, DailyGroup, DailyRow } from "panel.slint";
 export { AgentsWindow, WatchData, WatchRow } from "watch.slint";
 export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay } from "panel-data.slint";
 export { Session, Fixture } from "fixture.slint";
-export { NotchData, NotchUpdate, NotchSession, NotchDetail, StoryRow, NotchTask, AwayAgent, NotchProvider, UsageWindow, UsageStory, NotchRequest, RequestOption, DeskRow, DeskSection } from "notch-data.slint";
+export { NotchData, NotchUpdate, NotchNotice, NotchSession, NotchDetail, StoryRow, NotchTask, AwayAgent, NotchProvider, UsageWindow, UsageStory, NotchRequest, RequestOption } from "notch-data.slint";
 import { NotchData, NotchProvider } from "notch-data.slint";
 import { Arc, ProviderMark, SourceIcon, Hint } from "parity-widgets.slint";
-import { UpdateCard, UsageBlock, DeskBlock, DeskEmpty, Toast, NotchButton, NotchTip, Agents } from "notch-cards.slint";
+import { UpdateCard, NoticeCard, UsageBlock, Toast, NotchButton, NotchTip, Agents } from "notch-cards.slint";
 import { SessionsPane } from "agent-view.slint";
-import { Glyph, Kit, Divider } from "kit.slint";
+import { Glyph, Kit, Divider, Fade } from "kit.slint";
 import { ControlsPane, TileGallery } from "controls.slint";
 import { ControlsData } from "controls-data.slint";
 import { MusicPane } from "media.slint";
 import { ToolsPane } from "tools.slint";
+import { TodayPane, TodayData } from "today.slint";
+export { TodayData, TodayRow, TodayMeeting, TodayTodo } from "today.slint";
 import { ToolsData } from "tools-data.slint";
 export { Kit } from "kit.slint";
 export { ToolsData, ClipboardRow, ToolColor, MonitorRow, ShelfRow } from "tools-data.slint";
@@ -97,7 +99,7 @@ export component NotchWindow inherits Window {
     // slides up (or down) over the notch's lower edge instead of being cut off or scrolling.
     // The popover never covers the notch: it takes only the free space beside the shape and scrolls.
     private property <length> popover-room: root.side ? root.height - 16px : root.edge == 1 ? root.shape-y - 16px : root.height - root.shape-y - root.shape-height - 16px;
-    out property <length> popover-height: max(0px, min(40px + ceil(ControlsData.tiles.length / 4) * 42px + 4px, root.popover-room));
+    out property <length> popover-height: max(0px, min(40px + ceil((ControlsData.tiles.length + 1) / 4) * 42px + 4px, root.popover-room));
     out property <length> popover-x: root.side ? (root.edge == 2 ? root.shape-x + root.shape-width + 8px : root.shape-x - self.popover-width - 8px)
         : (root.width - self.popover-width) / 2;
     out property <length> popover-y: root.side ? clamp(root.shape-y, 8px, root.height - self.popover-height - 8px)
@@ -133,17 +135,17 @@ export component NotchWindow inherits Window {
     private property <int> focus-tab: -1;
     private property <int> tip-index: -1;
     private property <length> tab-tip-x;
-    // 1 to 6. Tab 0 was Waiting; its requests are in Sessions now (owner, 2026-12-24).
-    private property <[string]> tab-names: ["", "Sessions", "Usage", "DeskTime", "Controls", "Music", "Tools"];
+    // Numbers are fixed. 0 was Waiting, now in Sessions (owner, 2026-12-24); 3 was DeskTime, removed (owner, 2026-12-25).
+    private property <[string]> tab-names: ["", "Sessions", "Usage", "", "Controls", "Music", "Tools", "Today"];
     // Display order of the tab strip. Controls (internal index 4) shows first.
-    private property <[int]> tab-order: NotchData.desk-visible ? (MediaData.active ? [4, 5, 6, 1, 2, 3] : [4, 6, 1, 2, 3]) : (MediaData.active ? [4, 5, 6, 1, 2] : [4, 6, 1, 2]);
+    private property <[int]> tab-order: TodayData.on ? (MediaData.active ? [4, 5, 6, 7, 1, 2] : [4, 6, 7, 1, 2]) : MediaData.active ? [4, 5, 6, 1, 2] : [4, 6, 1, 2];
     private property <bool> tools-visible: root.opened && root.tab == 6;
     changed tools-visible => { ToolsData.visible = self.tools-visible; ToolsData.visibility-changed(); }
     // Runs after the state update, so the tools can take their own locks.
     private property <bool> agents-hold-awake: ToolsData.awake-agents && ToolsData.agents-working;
     changed agents-hold-awake => { ToolsData.visibility-changed(); }
     // Leave the Music tab when the app stops reporting a track.
-    changed tab-order => { if root.tab == 5 && !MediaData.active { root.tab = 4; root.tab-selected(4); } }
+    changed tab-order => { if (root.tab == 5 && !MediaData.active) || (root.tab == 7 && !TodayData.on) { root.tab = 4; root.tab-selected(4); } }
     // Pane rise from old-nubi island.css: 6px up and fade in over 380ms on open and tab change,
     // rows staggered by 28ms. Ease approximates cubic-bezier(.22,1,.36,1) as ease-out quint.
     private property <duration> pane-born;
@@ -181,7 +183,6 @@ export component NotchWindow inherits Window {
     // The icons stand on the side of the notch that never moves.
     private property <bool> up: root.edge == 1;
     in property <bool> inline-notifications;
-    in property <bool> desk-available: false;
     in property <bool> alert-active;
     out property <length> alert-width: toast.width;
     out property <length> alert-height: toast.height;
@@ -202,6 +203,15 @@ export component NotchWindow inherits Window {
     Timer { interval: 400ms; running: root.landing; triggered => { root.landing = false; } }
     // The update offer hangs under the closed notch, like a toast. An alert goes before it.
     private property <bool> offering: root.view-mode == 2 && !root.alert-active && NotchData.update.id != "";
+    // A question hangs in the same place, after the offer.
+    private property <bool> asking: root.view-mode == 2 && !root.alert-active && NotchData.update.id == "" && NotchData.notice.id != "";
+    out property <length> question-width: question-card.width + 32px;
+    out property <length> question-height: question-card.height + 24px;
+    out property <bool> question-card-shown: root.ready && root.asking && root.content-opacity >= 0.99
+        && question-card.absolute-position.x >= root.shape-x - Theme.pixel
+        && question-card.absolute-position.x + question-card.width <= root.shape-x + root.shape-width + Theme.pixel
+        && question-card.absolute-position.y >= root.shape-y - Theme.pixel
+        && question-card.absolute-position.y + question-card.height <= root.shape-y + root.shape-height + Theme.pixel;
     in property <length> update-fit: 1000px;
     in property <length> update-probe: 1000px;
     out property <length> update-room: update-card.detail-room;
@@ -211,11 +221,11 @@ export component NotchWindow inherits Window {
     out property <length> update-height: update-card.height + 24px;
     out property <bool> update-card-held: update-card.held;
     out property <length> controls-content-height: controls-pane.content-height + 6px;
-    out property <length> desk-empty-height: desk-empty.height;
     out property <length> sessions-content-height: sessions-pane.content-height;
     out property <length> usage-content-height: Theme.space + (root.side ? usage-vertical.preferred-height : usage-horizontal.preferred-height);
     out property <length> music-content-height: music-pane.content-height + 6px;
     out property <length> tools-content-height: tools-pane.content-height;
+    out property <length> today-content-height: today-pane.content-height;
     // Animation settling is an acknowledgment rule, not a reason to pause a
     // readable notice. Only an actually clipped/hidden card holds its clock.
     out property <bool> update-card-visible: root.ready && root.offering && root.content-opacity > 0.01
@@ -240,6 +250,13 @@ export component NotchWindow inherits Window {
     changed depth => { Theme.notch-depth = root.depth * 1px; }
     changed width => { Theme.room-x = root.width; }
     changed height => { Theme.room-y = root.height; }
+    // The keys that open the notch close it again: out of every layer at once, then as Escape. Typed words stay.
+    public function put-away() {
+        keys.focus(); ToolsData.editing = false; MediaData.show-output = false;
+        if ControlsData.list != "" { ControlsData.open-list("", ""); }
+        if root.tab == 4 && ControlsData.editing { controls-pane.edit(); }
+        root.tip-index = -1; NotchData.detail-tip = ""; NotchData.close-menu(); root.close-notch();
+    }
     public function focus-menu() { keys.focus(); }
     public function focus-requests() { keys.focus(); }
 
@@ -349,7 +366,7 @@ export component NotchWindow inherits Window {
                         Text { text: ToolsData.compact-clock; color: Theme.row-ink; font-family: Theme.num; font-size: Theme.row-size; font-weight: Theme.row-weight; vertical-alignment: center; }
                     }
                     }
-                    if NotchData.pending-count + NotchData.missed-count > (NotchData.compact-text == "" ? 0 : 1) || (NotchData.pending-count + NotchData.missed-count == 0 && NotchData.glance != "") : HorizontalLayout { spacing: 8px;
+                    if NotchData.pending-count + NotchData.missed-count > (NotchData.compact-text == "" ? 0 : 1) : HorizontalLayout { spacing: 8px;
                     // "Needs your OK" already says one; the badge counts from two.
                     if NotchData.pending-count + NotchData.missed-count > (NotchData.compact-text == "" ? 0 : 1) : VerticalLayout { alignment: center; Rectangle {
                         width: max(18px, badge.preferred-width + 12px); height: 18px;
@@ -364,10 +381,6 @@ export component NotchWindow inherits Window {
                     if NotchData.pending-count == 0 && NotchData.missed-count > 0 : VerticalLayout { alignment: center; NotchButton {
                         width: 18px; height: 18px; glyph: "close"; quiet: true; hint: "Dismiss"; clicked => { NotchData.dismiss(""); }
                     } }
-                    if NotchData.pending-count + NotchData.missed-count == 0 && NotchData.glance != "" : Text {
-                        text: NotchData.glance; color: Theme.row-ink; font-family: Theme.num; font-size: Theme.row-size; font-weight: Theme.row-weight;
-                        vertical-alignment: center;
-                    }
                 }
                 }
                 if root.side && NotchData.pending-count + NotchData.missed-count > 0 : Rectangle {
@@ -380,7 +393,7 @@ export component NotchWindow inherits Window {
                 }
             }
             if root.view-mode == 0 : TouchArea { clicked => { root.pill-clicked(); } pointer-event(event) => { if event.kind == down { root.drag-start(); } } }
-            toast := Toast { visible: root.view-mode == 2 && !root.offering && (!root.inline-notifications || root.alert-active);
+            toast := Toast { visible: root.view-mode == 2 && !root.offering && !root.asking && (!root.inline-notifications || root.alert-active);
                 // Stated maximums: 320px inside the notch, 360px for the classic top notice.
                 limit: max(64px, min(root.inline-notifications ? 320px : 360px, root.width - 24px));
                 fit: root.toast-fit; probe: root.toast-probe; stacked: root.side;
@@ -395,10 +408,15 @@ export component NotchWindow inherits Window {
                 y: root.side ? (parent.height - self.height) / 2 : root.edge == 1 ? parent.height - self.height : 0px;
                 opacity: root.content-opacity;
             }
-            if root.offering : TouchArea { clicked => { root.pill-clicked(); } }
+            if root.offering || root.asking : TouchArea { clicked => { root.pill-clicked(); } }
             update-card := UpdateCard { visible: root.offering; opacity: root.content-opacity; stacked: root.side; fit: root.update-fit; probe: root.update-probe;
                 // Stated maximums, before the 16px insets: the offer with its countdown and both buttons on one row
                 // needs 480px, and a side edge stays narrow. Longer words wrap.
+                limit: min(root.side ? 304px : 496px, root.width - 56px);
+                x: root.side ? root.edge == 2 ? 16px : parent.width - self.width - 16px : (parent.width - self.width) / 2;
+                y: root.side ? (parent.height - self.height) / 2 : root.edge == 1 ? parent.height - self.height - 12px : 12px;
+            }
+            question-card := NoticeCard { visible: root.asking; opacity: root.content-opacity; stacked: root.side;
                 limit: min(root.side ? 304px : 496px, root.width - 56px);
                 x: root.side ? root.edge == 2 ? 16px : parent.width - self.width - 16px : (parent.width - self.width) / 2;
                 y: root.side ? (parent.height - self.height) / 2 : root.edge == 1 ? parent.height - self.height - 12px : 12px;
@@ -416,7 +434,7 @@ export component NotchWindow inherits Window {
                     tabs-strip := HorizontalLayout { x: root.side ? 0px : max(0px, min((parent.width - self.width) / 2, header.icons-x - self.width - 8px)); y: 2px; height: 28px; spacing: root.side ? 4px : 6px;
                         width: self.preferred-width;
                         for index[position] in root.tab-order : Rectangle {
-                            private property <string> icon: ["", "sessions", "usage", "desktime", "controls", "music", "tools"][index];
+                            private property <string> icon: ["", "sessions", "usage", "", "controls", "music", "tools", "inbox"][index];
                             private property <bool> selected: root.tab == index;
                             private property <bool> hot: tab-touch.has-hover || (tab-key.has-focus && Kit.keys);
                             // Icons alone do not say enough: the name appears, like the hints on the right.
@@ -463,10 +481,10 @@ export component NotchWindow inherits Window {
                         }
                     }
                     for icon[index] in ["refresh-usage", "dnd", "settings"] : Rectangle {
-                        // Only Usage and DeskTime have something to refresh, and Controls to edit.
+                        // Only Usage has something to refresh, and Controls to edit.
                         private property <bool> edits: index == 0 && root.tab == 4;
-                        private property <bool> offered: index != 0 || root.tab == 2 || root.tab == 3 || self.edits;
-                        private property <bool> ready: index != 0 || self.edits || (self.offered && !(root.tab == 3 ? NotchData.desk-loading : NotchData.refreshing));
+                        private property <bool> offered: index != 0 || root.tab == 2 || self.edits;
+                        private property <bool> ready: index != 0 || self.edits || (self.offered && !NotchData.refreshing);
                         function press() { if self.edits { controls-pane.edit(); } else if index == 0 { root.refresh-usage(); } else if index == 1 { root.toggle-dnd(); } else { root.open-panel(); } }
                         visible: self.offered;
                         private property <bool> hot: icon-touch.has-hover || (icon-key.has-focus && Kit.keys);
@@ -482,7 +500,7 @@ export component NotchWindow inherits Window {
                             artwork: index == 0 ? "notch-refresh-usage" : index == 1 ? NotchData.dnd ? "notch-dnd-on" : "notch-dnd" : "settings";
                             colorize: index == 1 && NotchData.dnd ? Theme.warn : icon-touch.has-hover ? Theme.ink : Theme.ink-2;
                             animate colorize { duration: Theme.reduced ? 0ms : 150ms; }
-                            spinning: index == 0 && (root.tab == 3 ? NotchData.desk-loading : NotchData.refreshing);
+                            spinning: index == 0 && NotchData.refreshing;
                             spin-angle: root.refresh-phase * 360deg; }
                         // A version that waits to be installed.
                         if index == 2 && NotchData.update-version != "" : Rectangle { x: parent.width - 9px; y: 4px; width: 6px; height: 6px; border-radius: 3px; background: Theme.info; }
@@ -491,7 +509,7 @@ export component NotchWindow inherits Window {
                             parent.press();
                         } }
                         icon-key := FocusScope { width: 0px; height: 0px; enabled: parent.ready; key-pressed(event) => { if event.text == " " || event.text == "\n" { parent.press(); return accept; } return reject; } }
-                        accessible-role: button; accessible-label: self.edits ? ControlsData.editing ? "Done editing controls" : "Edit controls" : index == 0 ? root.tab == 3 ? "Refresh DeskTime" : "Refresh usage now" : index == 1 ? "Do not disturb" : "Open Nubi window";
+                        accessible-role: button; accessible-label: self.edits ? ControlsData.editing ? "Done editing controls" : "Edit controls" : index == 0 ? "Refresh usage now" : index == 1 ? "Do not disturb" : "Open Nubi window";
                         accessible-description: index == 2 && NotchData.update-version != "" ? "Nubi " + NotchData.update-version + " is available" : "";
                         accessible-enabled: self.ready;
                         accessible-checkable: index == 1; accessible-checked: index == 1 && NotchData.dnd;
@@ -513,7 +531,7 @@ export component NotchWindow inherits Window {
                     opacity: root.pane-p;
                     // Bound wrapped editors to the visible pane, not their unwrapped preferred width.
                     content-width: self.width;
-                    content-height: root.tab == 1 ? root.sessions-content-height : root.tab == 2 ? root.usage-content-height : root.tab == 4 ? controls-pane.content-height : root.tab == 5 ? music-pane.content-height + 6px : root.tab == 6 ? tools-pane.content-height : Theme.space + (NotchData.desk-sections.length == 0 ? root.desk-empty-height : NotchData.desk-height);
+                    content-height: root.tab == 1 ? root.sessions-content-height : root.tab == 2 ? root.usage-content-height : root.tab == 4 ? controls-pane.content-height : root.tab == 5 ? music-pane.content-height + 6px : root.tab == 7 ? today-pane.content-height : tools-pane.content-height;
                     interactive: root.menu-key == "" && !(root.tab == 4 && ControlsData.editing);
                     // Preserve native file drags and text selection; the wheel still scrolls Tools.
                     mouse-drag-pan-enabled: root.tab != 6;
@@ -533,12 +551,12 @@ export component NotchWindow inherits Window {
                     controls-pane := ControlsPane { visible: root.tab == 4; side: root.side; x: 0px; y: 6px; width: parent.width; height: self.content-height; }
                     music-pane := MusicPane { visible: root.tab == 5; side: root.side; x: 0px; y: 6px; width: parent.width; height: self.content-height; }
                     tools-pane := ToolsPane { visible: root.tab == 6; side: root.side; up: root.up; width: parent.width; height: self.content-height; }
-                    desk-pane := Rectangle { visible: root.tab == 3; x: 10px; y: Theme.space; width: parent.width - 20px; height: parent.height - Theme.space;
-                        for section in NotchData.desk-sections : DeskBlock { section: section;
-                            private property <length> span: (parent.width - (max(1, section.columns) - 1) * 33px) / max(1, section.columns);
-                            x: section.column * (self.span + 33px); y: section.y; width: self.span; height: section.height; }
-                        desk-empty := DeskEmpty { x: 0px; y: 0px; visible: NotchData.desk-sections.length == 0; width: parent.width; }
-                    }
+                    today-pane := TodayPane { visible: root.tab == 7; x: 0px; y: 0px; width: parent.width; height: self.content-height; }
+                }
+                // More follows below. Less than 8px is only padding.
+                if viewport.content-height + viewport.content-y > viewport.height + 8px : more-below := Rectangle { x: viewport.x; y: viewport.y + viewport.height - self.height; width: viewport.width; height: 32px; opacity: root.pane-p;
+                    private property <int> parts: root.side ? 16 : 1; // On a side edge the ground changes across, so each part has its own.
+                    for part in more-below.parts : Fade { x: floor(parent.width / 1px * part / more-below.parts) * 1px; y: 0px; width: floor(parent.width / 1px * (part + 1) / more-below.parts) * 1px - self.x; height: 100%; down: true; }
                 }
                 // What cannot be read yet cannot be meant: a request that opens by itself ignores a click
                 // that was already on its way.
@@ -558,7 +576,7 @@ export component NotchWindow inherits Window {
                 if NotchData.refresh-error != "" : Text { x: Theme.align(16px, parent.absolute-position.x); y: Theme.align(root.up ? 3px : parent.height - 18px, parent.absolute-position.y); width: parent.width - 32px; text: NotchData.refresh-error; color: Theme.warn; font-size: Theme.snap(11px); overflow: elide; accessible-live-region: polite; }
                 Rectangle { visible: root.menu-key != ""; x: 0px; y: 0px; width: parent.width; height: parent.height;
                     TouchArea { clicked => { NotchData.close-menu(); } }
-                    session-menu := Rectangle { x: parent.width - self.width - 12px; y: root.up ? max(8px, parent.height - 44px - self.height) : 44px;
+                    session-menu := Rectangle { x: parent.width - self.width - 12px; y: !root.up ? 44px : root.menu-key == NotchData.detail.key ? 52px : max(8px, parent.height - 44px - self.height); // Under the row with its button, so no line of words is cut.
                         // Keep the existing 280px cap; menu labels and confirmation text set the width.
                         width: min(280px, parent.width - 24px, root.confirmation == 0 ? menu-list.preferred-width + 16px : max(confirm-title.preferred-width, root.confirmation-fit, confirm-buttons.preferred-width) + 32px);
                         height: (root.confirmation == 0 ? menu-list.preferred-height + 16px : confirm-content.height + 32px) + (root.menu-error == "" ? 0px : menu-error.preferred-height + 8px);

@@ -143,8 +143,18 @@ export component StoryLine inherits Rectangle {
     when := Text { x: parent.width - self.width; y: 0px; height: 100%; width: self.preferred-width + 1px; text: root.step.ago; vertical-alignment: center; color: Theme.ink-2; font-size: 12px; }
 }
 
+// The files it changed. A click shows one in its folder.
+component FileList inherits VerticalLayout {
+    in property <string> key;
+    for file[index] in NotchData.detail-files : Press { height: 28px; border-radius: 8px; label: "Show " + file + " in its folder"; clicked => { NotchData.reveal-file(root.key, index); }
+        Text { x: 8px; y: 0px; width: parent.width - 34px; height: 100%; text: file; vertical-alignment: center; overflow: elide; font-family: Theme.mono; font-size: 12px; color: parent.hot ? Theme.ink : Theme.ink-2; }
+        Glyph { visible: parent.hot; x: parent.width - 22px; y: 7px; width: 14px; height: 14px; name: "folder"; ink: Theme.ink-2; }
+    }
+}
+
 component SessionView inherits Rectangle {
     in property <bool> side;
+    in property <bool> up;
     private property <bool> all; // The whole message.
     private property <bool> listed; // The names of the changed files.
     private property <bool> writing; // A task for an agent at work.
@@ -198,7 +208,9 @@ component SessionView inherits Rectangle {
         if NotchData.detail.message != "" && !root.asking : said := Rectangle {
             // Tasks need the room, and by then the message has been read.
             private property <length> cap: line.preferred-height * (NotchData.detail-tasks.length > 0 ? 3 : 6);
-            private property <bool> long: full.preferred-height > self.cap + 1px;
+            // Cut only when that saves room: the button and the question take some too.
+            private property <length> extra: 40px + (NotchData.detail.asks != "" ? question.height + 8px : 0px);
+            private property <bool> long: full.preferred-height > self.cap + self.extra;
             // The rest would hide what it asks, so the question stays.
             private property <bool> asked: said.long && !root.all && NotchData.detail.asks != "";
             height: words.height + (said.asked ? question.height + 8px : 0px) + (said.long ? 40px : 0px);
@@ -217,12 +229,7 @@ component SessionView inherits Rectangle {
             left => { root.writing = false; }
         }
         if !NotchData.detail.can-send && !root.at-work && !root.asking : Rectangle { height: cannot.preferred-height; cannot := Quiet { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; text: "Nubi cannot type into this terminal. Open it to answer."; wrap: word-wrap; } }
-        if root.listed && !root.at-work && NotchData.detail-files.length > 0 : VerticalLayout {
-            for file[index] in NotchData.detail-files : Press { height: 28px; border-radius: 8px; label: "Show " + file + " in its folder"; clicked => { NotchData.reveal-file(root.key, index); }
-                Text { x: 8px; y: 0px; width: parent.width - 34px; height: 100%; text: file; vertical-alignment: center; overflow: elide; font-family: Theme.mono; font-size: 12px; color: parent.hot ? Theme.ink : Theme.ink-2; }
-                Glyph { visible: parent.hot; x: parent.width - 22px; y: 7px; width: 14px; height: 14px; name: "folder"; ink: Theme.ink-2; }
-            }
-        }
+        if root.up && root.listed && !root.at-work && NotchData.detail-files.length > 0 : FileList { key: root.key; }
         // A request brings its own buttons, and the box takes their place while the person writes.
         if !root.asking && !(root.at-work && root.box-on) : Rectangle { height: 32px;
             HorizontalLayout { x: root.at-work && (NotchData.detail.can-send || NotchData.detail.waits) ? 0px : -10px; y: 0px; width: self.preferred-width; height: 32px; spacing: 6px;
@@ -232,6 +239,8 @@ component SessionView inherits Rectangle {
                 NotchButton { text: "Open terminal"; primary: NotchData.detail.waits; quiet: !NotchData.detail.waits; clicked => { if Agents.settled() { NotchData.terminal(root.key); } } }
             }
         }
+        // On the side that grows, so that the button that opened it stays under the pointer and in view.
+        if !root.up && root.listed && !root.at-work && NotchData.detail-files.length > 0 : FileList { key: root.key; }
     }
 }
 
@@ -270,10 +279,10 @@ export component SessionsPane inherits Rectangle {
         // A request of an agent Nubi does not know. It must never be out of sight.
         if !root.on : VerticalLayout { spacing: 12px; for request in NotchData.requests : RequestCard { request: request; framed: false; } }
         Rectangle { visible: root.on; height: root.on ? view.height : 0px;
-            view := SessionView { x: root.pad; y: 0px; width: parent.width - 2 * root.pad; side: root.side; }
+            view := SessionView { x: root.pad; y: 0px; width: parent.width - 2 * root.pad; side: root.side; up: root.up; }
         }
         if !root.on && NotchData.sessions.length == 0 && NotchData.requests.length == 0 && NotchData.away.length == 0 : Empty { title: "No agents are running"; detail: "Start Claude or Codex in any terminal and it appears here."; }
-        if root.named && root.up : Rectangle { height: 10px; }
+        if root.named && root.up : Rectangle { height: 16px; } // Buttons end here, not words, so the eye needs more than above.
         if root.named && root.up : Names { live: root.live; }
     }
 }

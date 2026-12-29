@@ -112,7 +112,7 @@ fn live_state_captures() {
     let canvas = window(720, 860);
     let ui = NotchWindow::new().unwrap();
     ui.global::<Theme>().set_reduced(true);
-    let _controls = super::Controls::connect(&ui);
+    let controls = super::Controls::connect(&ui);
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native/controls");
     std::fs::create_dir_all(&folder).unwrap();
     ui.set_ready(true);
@@ -126,6 +126,7 @@ fn live_state_captures() {
         ui.global::<ControlsData>().set_list(if output { "output" } else { "" }.into());
         for _ in 0..30 {
             std::thread::sleep(std::time::Duration::from_millis(50));
+            controls.borrow_mut().poll(&ui);
             settle(&ui);
             let height = ui.get_controls_content_height() + 74.;
             ui.set_open_height(height);
@@ -182,6 +183,8 @@ fn offline(layout: super::Layout, battery: Option<super::sys::Battery>) -> super
         toggles: [("wifi", toggle(true, None)), ("bt", toggle(true, None)), ("night", toggle(true, None)), ("rotate", super::Toggle::default())].into(),
         pending: Default::default(),
         failed: Default::default(),
+        apps: Vec::new(),
+        app_events: std::sync::mpsc::channel().0,
         history: Vec::new(),
         toggle_commands: std::sync::mpsc::channel().0,
         next_read: std::time::Instant::now(),
@@ -198,8 +201,57 @@ fn offline(layout: super::Layout, battery: Option<super::sys::Battery>) -> super
         },
         commands: std::sync::mpsc::channel().0,
         list: Default::default(),
-        poll: None,
+        news: super::News { states: std::sync::mpsc::channel().1, toggles: std::sync::mpsc::channel().1, apps: std::sync::mpsc::channel().1 },
     }
+}
+
+/// The person's own apps: picked, drawn with their picture, opened with a click, and kept after a removal to add again.
+#[test]
+fn own_apps_are_tiles() {
+    use super::{apps::{Event, Icon}, layout::{Item, Layout, Size::*}};
+    let (ui, log) = surface();
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native/redesign");
+    std::fs::create_dir_all(&folder).unwrap();
+    let data = ui.global::<ControlsData>();
+    let id = |name: &str| format!("app:{name}\nC:\\{name}.exe");
+    let item = |id: &str, size| Item { id: id.into(), size, at: None };
+    let layout = Layout { items: vec![item("wifi", S21), item(&id("Paint"), S11), item(&id("Visual Studio Code"), S21), item("lock", S11), item(&id("Gone"), S11)], ..Default::default() };
+    let mut controls = offline(layout, None);
+    controls.apps = ["Paint", "Visual Studio Code", "Gone"].map(|name| (id(name), Default::default())).into();
+    let icon = |red| Icon { width: 64, height: 64, pixels: (0..64 * 64).flat_map(|_| [red, 90, 200, 255]).collect() };
+    controls.app(Event::Icon(id("Paint"), icon(230)));
+    controls.app(Event::Icon(id("Visual Studio Code"), icon(20)));
+    controls.app(Event::Failed(id("Gone")));
+    data.set_tiles(controls.tiles.clone().into());
+    controls.update(&ui);
+    let shot = |name: &str| {
+        ui.set_open_height(74. + ui.get_controls_content_height());
+        ui.set_along(ui.get_open_width());
+        ui.set_depth(ui.get_open_height());
+        settle(&ui);
+        settle(&ui);
+        let shot = ui.window().take_snapshot().unwrap();
+        image::save_buffer(folder.join(format!("{name}.png")), shot.as_bytes(), shot.width(), shot.height(), image::ColorType::Rgba8).unwrap();
+    };
+    ui.global::<Theme>().set_dark(true);
+    shot("controls-apps-dark");
+    let paint = tab_to(&ui, "Paint");
+    click(&ui, centre(paint));
+    assert_eq!(log.take(), [id("Paint")]);
+    let asked = log.clone();
+    data.on_pick_app(move || asked.borrow_mut().push("pick".into()));
+    data.set_editing(true);
+    data.set_gallery(true);
+    shot("controls-apps-gallery-dark");
+    let own = tab_to(&ui, "Add an app of your own");
+    click(&ui, centre(own));
+    assert_eq!(log.take(), ["pick"]);
+    controls.layout.remove(&id("Paint"));
+    controls.update(&ui);
+    let rows: Vec<ControlTile> = slint::Model::iter(&data.get_tiles()).filter(|row| row.app).collect();
+    assert_eq!(rows.iter().map(|row| (row.name.as_str(), row.shown)).collect::<Vec<_>>(), [("Paint", false), ("Visual Studio Code", true), ("Gone", true)]);
+    assert!(rows[2].problem && !rows[1].problem);
+    ui.hide().unwrap();
 }
 
 /// Draws both tabs at every edge and theme, to look at.
@@ -319,7 +371,7 @@ fn controls_and_music_captures() {
     show(&all);
     shot("controls-all-dark", 0, true);
     let mut broken = offline(Layout::starter(false), None);
-    broken.failed.insert("night", ("Windows refused".into(), std::time::Instant::now()));
+    broken.failed.insert("night".into(), ("Windows refused".into(), std::time::Instant::now()));
     broken.system.brightness = None;
     show(&broken);
     shot("controls-desktop-dark", 0, true);

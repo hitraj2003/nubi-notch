@@ -1,10 +1,10 @@
-//! Clipboard payloads never leave memory. The message-only HWND listens even with Tools closed.
+//! Clipboard payloads never leave memory, and go when the PC sleeps, except the pinned ones. The message-only HWND listens even with Tools closed.
 use std::{io::Cursor, sync::mpsc, thread};
 use windows::{
     core::w,
     Win32::{
         Foundation::*,
-        System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
+        System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, Power::{RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification}},
         UI::WindowsAndMessaging::*,
     },
 };
@@ -12,6 +12,8 @@ use windows::{
 const TEXT: u32 = 13; // CF_UNICODETEXT
 const DIB: u32 = 8; // CF_DIB
 const DIBV5: u32 = 17; // CF_DIBV5
+/// The PC goes to sleep: from the window procedure to the message loop, which owns the channel.
+const SLEEP: u32 = WM_APP + 1;
 const MAX_PAYLOAD: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +31,10 @@ pub struct History {
     pub entries: Vec<Entry>,
 }
 impl History {
+    /// What Clear does, and sleep too.
+    pub fn clear(&mut self) {
+        self.entries.retain(|entry| entry.pinned);
+    }
     pub fn push(&mut self, payload: Payload) {
         if let Some(index) = self
             .entries
@@ -175,6 +181,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let _ = DestroyWindow(hwnd);
             return LRESULT(0);
         }
+        if msg == WM_POWERBROADCAST && wp.0 as u32 == PBT_APMSUSPEND {
+            let _ = PostMessageW(Some(hwnd), SLEEP, WPARAM(0), LPARAM(0));
+        }
         if msg == WM_DESTROY {
             PostQuitMessage(0);
             return LRESULT(0);
@@ -182,10 +191,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         DefWindowProcW(hwnd, msg, wp, lp)
     }
 }
+/// What the listener saw.
+#[derive(Debug, PartialEq)]
+pub enum Update {
+    Copied(Payload),
+    Slept,
+}
 pub struct Listener {
     hwnd: isize,
     thread: Option<thread::JoinHandle<()>>,
-    pub updates: mpsc::Receiver<Payload>,
+    pub updates: mpsc::Receiver<Update>,
 }
 impl Listener {
     pub fn start(wake: impl Fn() + Send + 'static) -> Result<Self, String> {
@@ -232,12 +247,18 @@ impl Listener {
                 }
             };
             if let Ok(Some(payload)) = read(hwnd) {
-                let _ = sender.send(payload);
+                let _ = sender.send(Update::Copied(payload));
                 wake();
             }
+            // A message-only window gets no broadcasts, so it asks for this one. Without it the list only stays.
+            let power = RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
             let mut message = MSG::default();
             let mut retries = 0;
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                if message.message == SLEEP {
+                    let _ = sender.send(Update::Slept);
+                    wake();
+                }
                 if message.message == WM_CLIPBOARDUPDATE {
                     retries = 5;
                 }
@@ -248,7 +269,7 @@ impl Listener {
                     match read(hwnd) {
                         Ok(Some(payload)) => {
                             retries = 0;
-                            let _ = sender.send(payload);
+                            let _ = sender.send(Update::Copied(payload));
                             wake();
                         }
                         Ok(None) => retries = 0,
@@ -263,6 +284,9 @@ impl Listener {
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+            }
+            if let Ok(power) = power {
+                let _ = UnregisterSuspendResumeNotification(power);
             }
             let _ = RemoveClipboardFormatListener(hwnd);
         });
@@ -296,6 +320,26 @@ mod tests {
         assert_eq!(preferred(&[TEXT, DIB, 2, DIBV5]), [DIB, DIBV5, TEXT]);
         assert_eq!(preferred(&[DIBV5, 2, DIB]), [DIBV5, DIB, TEXT]);
         assert_eq!(preferred(&[1, TEXT]), [TEXT]);
+    }
+
+    /// Windows' message about sleep, sent by hand. The clipboard is only read.
+    #[test]
+    fn sleep_empties_the_list_but_keeps_what_is_pinned() {
+        let mut history = History::default();
+        history.push(Payload::Text("pinned".into()));
+        history.entries[0].pinned = true;
+        history.push(Payload::Text("password".into()));
+        let listener = Listener::start(|| {}).unwrap();
+        let send = |event: u32| unsafe { SendMessageW(listener.hwnd(), WM_POWERBROADCAST, Some(WPARAM(event as usize)), Some(LPARAM(0))) };
+        send(PBT_APMRESUMEAUTOMATIC);
+        send(PBT_APMSUSPEND);
+        let wait = std::time::Duration::from_secs(5);
+        let slept = std::iter::from_fn(|| listener.updates.recv_timeout(wait).ok()).find(|update| *update == Update::Slept);
+        assert!(slept.is_some());
+        assert!(!listener.updates.try_iter().any(|update| update == Update::Slept), "waking up clears nothing");
+        history.clear();
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].payload, Payload::Text("pinned".into()));
     }
 
     #[test]

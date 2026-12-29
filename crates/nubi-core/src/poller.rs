@@ -20,6 +20,8 @@ pub fn kick(_app: &impl Host) {
 }
 
 pub fn start(app: impl Host) {
+    let history = crate::forecast::load();
+    app.shared().0.lock().unwrap_or_else(|e| e.into_inner()).pace.restore(&history);
     std::thread::spawn(move || {
         let mut next = crate::usage::load_backoff();
         loop {
@@ -76,6 +78,11 @@ pub fn start(app: impl Host) {
                 persisted.retain(|k, _| g.usage.get(k).is_some_and(|x| x.status == "backoff"));
                 drop(g);
                 crate::usage::save_backoff(&persisted);
+            }
+            // The status line adds readings too, so this does not depend on a poll above.
+            let history = app.shared().0.lock().unwrap_or_else(|e| e.into_inner()).pace.unsaved();
+            if let Some(history) = history {
+                crate::forecast::save(&history);
             }
             app.emit_state();
             for _ in 0..30 {

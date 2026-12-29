@@ -29,11 +29,26 @@ export global Kit {
     public pure function mark(minutes: int) -> string { return minutes < 60 ? minutes : mod(minutes, 60) == 0 ? floor(minutes / 60) + "h" : floor(minutes / 60) + ":" + root.two(mod(minutes, 60)); }
 }
 
-// The end of a cut row runs into the ground.
+// The end of a cut row runs into the ground. The ground changes from the screen edge inward, so every
+// place of the fade takes the color that lies under it: one color for all of it shows as a box.
 export component Fade inherits Rectangle {
     in property <bool> right;
-    private property <color> ground: Theme.ground(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
-    background: root.right ? @linear-gradient(90deg, root.ground.with-alpha(0) 0%, root.ground 100%) : @linear-gradient(90deg, root.ground 0%, root.ground.with-alpha(0) 100%);
+    in property <bool> down;
+    private property <length> left: self.absolute-position.x;
+    private property <length> top: self.absolute-position.y;
+    // At the top and the bottom edge the ground changes down the row: thin strips, each less than one step of color.
+    private property <int> strips: root.down || !Theme.skinned || Theme.side-of > 1 ? 1 : max(1, ceil(root.height / 2px));
+    for strip in root.strips : Rectangle {
+        private property <length> mid: root.top + self.y + self.height / 2;
+        pure function at(place: float, strength: float) -> color {
+            return (root.down ? Theme.ground(root.left + root.width / 2, root.top + root.height * place) : Theme.ground(root.left + root.width * place, self.mid)).with-alpha(strength);
+        }
+        x: 0px; y: root.height * strip / root.strips; width: 100%; height: root.height / root.strips;
+        visible: !(Theme.skinned && Theme.skin.see-through); // There the row is only cut.
+        background: root.down ? @linear-gradient(180deg, self.at(0, 0) 0%, self.at(0.33, 0.33) 33%, self.at(0.67, 0.67) 67%, self.at(1, 1) 100%)
+            : root.right ? @linear-gradient(90deg, self.at(0, 0) 0%, self.at(0.33, 0.33) 33%, self.at(0.67, 0.67) 67%, self.at(1, 1) 100%)
+            : @linear-gradient(90deg, self.at(0, 1) 0%, self.at(0.33, 0.67) 33%, self.at(0.67, 0.33) 67%, self.at(1, 0) 100%);
+    }
 }
 
 // The lit upper edge of a raised tile.

@@ -56,7 +56,7 @@ pub struct Music {
     app_set: Option<Instant>,
     /// Ticks since the last sound output refresh.
     output_age: u32,
-    timer: Option<slint::Timer>,
+    updates: Receiver<Update>,
 }
 
 impl Music {
@@ -76,7 +76,7 @@ impl Music {
             apps: Rc::new(VecModel::default()),
             app_set: None,
             output_age: 0,
-            timer: None,
+            updates: media.updates,
         }));
         let data = ui.global::<MediaData>();
         data.set_lines(this.borrow().lines.clone().into());
@@ -138,35 +138,27 @@ impl Music {
             let _ = this.output.commands.send(output::Command::SetMute(name.to_string(), muted));
         });
 
-        let updates = media.updates;
-        let owner = this.clone();
-        let weak = ui.as_weak();
-        let timer = slint::Timer::default();
-        // 50 ms keeps the lyric sweep and the progress bar smooth.
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(50), move || {
-            let (Some(ui), Ok(mut this)) = (weak.upgrade(), owner.try_borrow_mut()) else { return };
-            for update in updates.try_iter() {
-                match update {
-                    Update::Track(track, at) => this.set_track(&ui, track.map(|track| (track, at))),
-                    Update::Art(art) => {
-                        match art {
-                            Some(art) => show_cover(&ui, art.width, art.height, art.rgba),
-                            None => ui.global::<MediaData>().set_has_art(false),
-                        }
-                    }
-                }
-            }
-            let found: Vec<Found> = this.found_rx.try_iter().collect();
-            for (query, lyrics) in found {
-                if this.query.as_ref() == Some(&query) {
-                    this.set_lyrics(&ui, lyrics, false);
-                }
-            }
-            this.tick_output(&ui);
-            this.tick(&ui);
-        });
-        this.borrow_mut().timer = Some(timer);
         this
+    }
+
+    /// From the main loop: every 50 ms while the notch is open, which keeps the lyric sweep and the progress bar smooth.
+    pub fn poll(&mut self, ui: &NotchWindow) {
+        let updates: Vec<Update> = self.updates.try_iter().collect();
+        for update in updates {
+            match update {
+                Update::Track(track, at) => self.set_track(ui, track.map(|track| (track, at))),
+                Update::Art(Some(art)) => show_cover(ui, art.width, art.height, art.rgba),
+                Update::Art(None) => ui.global::<MediaData>().set_has_art(false),
+            }
+        }
+        let found: Vec<Found> = self.found_rx.try_iter().collect();
+        for (query, lyrics) in found {
+            if self.query.as_ref() == Some(&query) {
+                self.set_lyrics(ui, lyrics, false);
+            }
+        }
+        self.tick_output(ui);
+        self.tick(ui);
     }
 
     fn set_track(&mut self, ui: &NotchWindow, track: Option<(Track, Instant)>) {

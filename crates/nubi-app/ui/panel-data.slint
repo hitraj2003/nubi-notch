@@ -46,8 +46,12 @@ export global PanelData {
     in-out property <length> report-y;
     in-out property <bool> claude-hooks;
     in-out property <bool> codex-hooks;
+    // "missing" | "off" | "signing" | "on" | "again"
+    in property <string> gmail-state: "missing";
+    in property <string> gmail-detail;
+    in property <string> slack-state: "missing";
+    in property <string> slack-detail;
     in-out property <bool> development;
-    in-out property <bool> desktime-tab: true;
     in-out property <bool> report-open;
     in-out property <bool> report-fields;
     in-out property <bool> report-busy;

@@ -1,12 +1,10 @@
 use super::*;
-use crate::{DeskRow, RequestOption, UsageWindow};
+use crate::{RequestOption, UsageWindow};
 use nubi_core::state::Pending;
 use slint::ModelRc;
 pub fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(rows)).into()
 }
-// Between DeskTime sections: 16px, a hairline, 16px. DeskBlock draws the line.
-const DESK_GAP: f32 = 33.;
 pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     for (index, row) in rows.iter().enumerate() {
         if index >= model.row_count() {
@@ -48,6 +46,19 @@ fn reset(at: Option<i64>, now: u64) -> String {
         1 => format!("tomorrow {}", crate::tools::time_of_day(at)),
         2..=6 => format!("{} {}", at.format("%a"), crate::tools::time_of_day(at)),
         _ => at.format("%b %-d").to_string(),
+    }
+}
+/// A forecast to ten minutes: closer than that it is not known.
+pub(crate) fn rough(at: i64) -> i64 {
+    (at + 300) / 600 * 600
+}
+/// "around 15:40", "tomorrow around 09:10".
+fn around(at: i64, now: u64) -> String {
+    let words = reset(Some(rough(at).max(now as i64 / 1000 + 60)), now);
+    match words.split_once(' ') {
+        Some(("at", time)) => format!("around {time}"),
+        Some((day, time)) => format!("{day} around {time}"),
+        None => words,
     }
 }
 // Whole minutes and up. Seconds would tick in the corner of the eye.
@@ -216,6 +227,8 @@ impl Draft {
 impl Notch {
     pub fn update(&mut self, ui: &NotchWindow) {
         let now = now_ms();
+        self.sync_notice(ui);
+        self.host.today.show(ui);
         let data = ui.global::<NotchData>();
         let host = self.host.clone();
         let folder = with(&host, |state| {
@@ -427,14 +440,6 @@ impl Notch {
             detail.can_diff = self.repo.1 && !detail.facts.is_empty();
             data.set_detail(detail);
         }
-        if !ui.get_desk_available() {
-            data.set_desk_visible(false);
-            data.set_desk_loading(false);
-            data.set_glance("".into());
-            if ui.get_tab() == 3 {
-                ui.set_tab(1);
-            }
-        }
         data.set_refresh_error(
             if ui.get_tab() == 2 {
                 self.refresh_error.as_str()
@@ -443,171 +448,6 @@ impl Notch {
             }
             .into(),
         );
-        if !ui.get_desk_available() {
-            return;
-        }
-        let settings = with(&host, |state| state.settings.clone());
-        let cache = host
-            .desktime
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let snapshot = cache.snapshot(&settings, chrono::Local::now());
-        data.set_desk_visible(snapshot.show);
-        data.set_desk_loading(snapshot.loading);
-        data.set_desk_retry(
-            snapshot.error.is_some()
-                && !snapshot.loading
-                && snapshot.enabled
-                && !snapshot.logged_out,
-        );
-        data.set_desk_step(snapshot.step.into());
-        data.set_glance(snapshot.glance.into());
-        if ui.get_tab() == 3 && !snapshot.show {
-            ui.set_tab(1);
-        }
-        data.set_desk_title(
-            if !snapshot.enabled {
-                "DeskTime is inactive"
-            } else if snapshot.logged_out {
-                "Signed out of DeskTime"
-            } else if snapshot.error.is_some() && !snapshot.loading {
-                "Couldn't read DeskTime"
-            } else if snapshot.loading {
-                match snapshot.step {
-                    1 => "Reading today…",
-                    2 => "Reading this week…",
-                    3 => "Reading this month…",
-                    _ => "Opening DeskTime…",
-                }
-            } else {
-                "No DeskTime data yet"
-            }
-            .into(),
-        );
-        data.set_desk_message(snapshot.error.as_deref().unwrap_or("Log in with your DeskTime email, or install the Nubi extension, log in to DeskTime in your browser and click Allow access.").into());
-        let mut y = 0.;
-        let side = ui.get_edge() >= 2;
-        let period_count = snapshot
-            .sections
-            .iter()
-            .filter(|section| section.view != "day")
-            .count();
-        let mut sections: Vec<_> = snapshot
-            .sections
-            .into_iter()
-            .filter(|_| snapshot.enabled && !snapshot.logged_out)
-            .map(|section| {
-                let picked = match section.view.as_str() {
-                    "day" => &settings.dt_rows_day,
-                    "week" => &settings.dt_rows_week,
-                    _ => &settings.dt_rows_month,
-                };
-                let rows: Vec<_> = section
-                    .rows
-                    .into_iter()
-                    .filter(|row| {
-                        picked.contains(&row.key) && !(row.key == "late" && row.value == "None")
-                    })
-                    .map(|row| {
-                        let (label, value) = match row.key.as_str() {
-                            "balance" if row.value.starts_with('-') => ("Behind", &row.value[1..]),
-                            "balance" => ("Ahead", row.value.trim_start_matches('+')),
-                            "late" => ("Can be late by", row.value.as_str()),
-                            "todate" => ("Done so far", row.value.as_str()),
-                            "nonprod" => ("Not productive", row.value.as_str()),
-                            _ => (row.label.as_str(), row.value.as_str()),
-                        };
-                        DeskRow {
-                        label: label.into(),
-                        value: value.into(),
-                        note: if settings.dt_notes {
-                            row.note.into()
-                        } else {
-                            "".into()
-                        },
-                        tone: row.tone.as_str().into(),
-                        }
-                    })
-                    .collect();
-                let row_columns = if section.view == "day" {
-                    if side { 2 } else { rows.len().max(1) }
-                } else if !side && period_count == 1 {
-                    2
-                } else {
-                    1
-                };
-                let row_count = rows.len().div_ceil(row_columns);
-                let row_height = if section.view == "day" {
-                    if settings.dt_notes { 60. } else { 46. }
-                } else if settings.dt_notes {
-                    40.
-                } else {
-                    24.
-                };
-                // DeskBlock: where the facts start, the gap the last one does not need, and the height without facts.
-                let (head, gap, bare) = if section.view == "day" { (92., 12., 80.) } else { (40., if settings.dt_notes { 10. } else { 6. }, 33.) };
-                let height = if row_count == 0 { bare } else { head + row_count as f32 * row_height - gap };
-                DeskSection {
-                    view: section.view.into(),
-                    title: section.title.into(),
-                    big: section.big.into(),
-                    caption: section.caption.into(),
-                    note: section.note.into(),
-                    over: section.over,
-                    percent: section.percent as f32,
-                    pace: section.pace.map(|pace| pace as f32).unwrap_or(-1.),
-                    rows: model(rows),
-                    y: 0.,
-                    height,
-                    column: 0,
-                    columns: 1,
-                    row_columns: row_columns as i32,
-                    row_height,
-                }
-            })
-            .collect();
-        let mut period_index = 0;
-        let day_height = sections
-            .iter()
-            .find(|section| section.view == "day")
-            .map(|section| section.height + DESK_GAP)
-            .unwrap_or(0.);
-        let period_height = sections
-            .iter()
-            .filter(|section| section.view != "day")
-            .map(|section| section.height)
-            .fold(0., f32::max);
-        for section in &mut sections {
-            if section.view == "day" {
-                section.y = 0.;
-                y = section.height + DESK_GAP;
-            } else if side {
-                section.y = y;
-                y += section.height + DESK_GAP;
-            } else {
-                section.y = day_height;
-                section.column = period_index;
-                section.columns = period_count as i32;
-                period_index += 1;
-                y = day_height + period_height + DESK_GAP;
-            }
-        }
-        sync(&self.desk, sections);
-        data.set_desk_height((y - DESK_GAP).max(0.));
-        if ui.get_tab() == 3 && snapshot.error.is_some() && self.desk.row_count() > 0 {
-            data.set_refresh_error(
-                format!(
-                    "Couldn't refresh. Showing data from {}.",
-                    chrono::DateTime::from_timestamp_millis(snapshot.updated_ms)
-                        .map(|time| time
-                            .with_timezone(&chrono::Local)
-                            .format("%H:%M")
-                            .to_string())
-                        .unwrap_or_default()
-                )
-                .into(),
-            );
-        }
     }
     pub fn view(&mut self, ui: &NotchWindow) -> (i32, [f64; 4]) {
         let now = Instant::now();
@@ -670,18 +510,20 @@ impl Notch {
         }
         // An update hangs under the closed notch until it is answered; it never opens the notch.
         let offer = !data.get_update().id.is_empty();
+        // A question hangs there too, after the offer.
+        let asked = !offer && !data.get_notice().id.is_empty();
         let mode = if self.dragging {
             1
         } else if (self.hovering
             && (self.clicked
                 // A toast stays a toast under the pointer, so its click goes to the session.
-                || (!settings.notch_on_hover && ((self.alert.is_none() && !offer) || ui.get_opened()))))
+                || (!settings.notch_on_hover && ((self.alert.is_none() && !offer && !asked) || ui.get_opened()))))
             || self.popup.is_some()
             || busy(ui)
             || (!data.get_focused_request().is_empty() && ui.get_opened())
         {
             3
-        } else if offer || self.alert.is_some() && (settings.notifications_inside_notch || ui.get_edge() == 0) {
+        } else if offer || asked || self.alert.is_some() && (settings.notifications_inside_notch || ui.get_edge() == 0) {
             2
         } else if settings.notch_on_hover
             && !waiting
@@ -706,17 +548,10 @@ impl Notch {
             2 => f64::from(ui.get_usage_content_height()),
             4 => f64::from(ui.get_controls_content_height()),
             5 => f64::from(ui.get_music_content_height()),
-            6 => f64::from(ui.get_tools_content_height()),
-            _ => {
-                if self.desk.row_count() == 0 {
-                    f64::from(ui.get_desk_empty_height()) + 8.
-                } else {
-                    // The pane starts one space below the header.
-                    data.get_desk_height() as f64 + 8.
-                }
-            }
+            7 => f64::from(ui.get_today_content_height()),
+            _ => f64::from(ui.get_tools_content_height()),
         };
-        let max = if matches!(ui.get_tab(), 3..=6) {
+        let max = if ui.get_tab() != 2 {
             if side { 780. } else { 600. }
         } else if side {
             620.
@@ -733,7 +568,8 @@ impl Notch {
             open_height
         } else {
             open_height
-                .max(44. + f64::from(ui.get_session_menu_height()) + 16.)
+                // At the bottom edge it stands between the name of the agent and the tabs.
+                .max(f64::from(ui.get_session_menu_height()) + if ui.get_edge() == 1 { 52. + 48. } else { 44. + 16. })
                 .min(open_limit)
         };
         // Controls edit mode follows the grid too: adding or removing tiles grows or shrinks the notch.
@@ -762,6 +598,11 @@ impl Notch {
                 });
                 ui.set_update_fit(fit);
                 let (width, height) = (f64::from(ui.get_update_width()), f64::from(ui.get_update_height()));
+                let (along, depth) = if side { (height, width) } else { (width, height) };
+                [along, depth, 18., 12.]
+            }
+            2 if asked && self.alert.is_none() => {
+                let (width, height) = (f64::from(ui.get_question_width()), f64::from(ui.get_question_height()));
                 let (along, depth) = if side { (height, width) } else { (width, height) };
                 [along, depth, 18., 12.]
             }
@@ -799,6 +640,7 @@ pub(super) fn busy(ui: &NotchWindow) -> bool {
     !ui.get_menu_key().is_empty()
         || (ui.get_tab() == 1 && ui.global::<NotchData>().get_input_focused())
         || (ui.get_tab() == 4 && ui.global::<crate::ControlsData>().get_editing())
+        || (ui.get_tab() == 7 && tools.get_editing())
         || (ui.get_tab() == 6 && (tools.get_editing() || tools.get_picking() || tools.get_shelf_dragging()))
 }
 // Narrowest toast body (1px steps) that keeps its line count, so no space remains after the longest line.
@@ -956,15 +798,16 @@ fn forecast(state: &Inner, provider: &str, now: u64) -> (String, bool) {
     let all: Vec<_> = usage.windows.iter().map(|window| (window, state.pace.forecast(provider, window, now))).collect();
     let first = all.iter().filter_map(|(window, forecast)| if let RunsOut(out) = forecast { Some((*out, *window)) } else { None }).min_by_key(|(out, _)| *out);
     if let Some((out, window)) = first {
-        let at = reset(Some(out), now);
+        let at = around(out, now);
+        let likely = window.used_percent >= nubi_core::forecast::LIKELY;
         return (
             match window.label.as_str() {
                 // One line: the reset stands just above it.
-                "5h" => format!("At this pace it runs out {at}"),
-                "7d" => format!("This week would run out {at}"),
+                "5h" => format!("At this pace it {} {at}", if likely { "runs out" } else { "could run out" }),
+                "7d" => format!("This week would run out {}", day(Some(out), now)),
                 label => format!("{} would run out {at}", label.trim_start_matches("7d ")),
             },
-            true,
+            likely || window.label != "5h",
         );
     }
     if all.iter().any(|(window, forecast)| window.label == "5h" && *forecast == Lasts) {
@@ -986,7 +829,7 @@ fn day(at: Option<i64>, now: u64) -> String {
 }
 /// Can the work go on? The answer in words, the five-hour window as lines, and the week.
 fn usage_story(state: &Inner, provider: &str, now: u64) -> crate::UsageStory {
-    use nubi_core::forecast::Forecast::{Lasts, RunsOut, Unknown};
+    use nubi_core::forecast::{Forecast::{Lasts, RunsOut, Unknown}, LIKELY};
     const WIDTH: f64 = 302.;
     const HEIGHT: f64 = 92.;
     const TOP: f64 = 14.; // The limit. Its word stands above it.
@@ -1001,16 +844,34 @@ fn usage_story(state: &Inner, provider: &str, now: u64) -> crate::UsageStory {
     let lead = short.unwrap_or(&usage.windows[0]);
     // Either of the two stops all work. A limit of one model does not.
     let stops = usage.windows.iter().filter(|window| window.used_percent >= 100. && matches!(window.label.as_str(), "5h" | "7d") && window.resets_at.is_none_or(|at| at > seconds)).max_by_key(|window| window.resets_at);
+    let week_out = usage.windows.iter().filter(|window| window.label == "7d" && !std::ptr::eq(*window, lead)).find_map(|window| if let RunsOut(out) = forecast(window) { Some((window, out)) } else { None });
+    // The week ends all work too. Within a day it is the answer, unless the session ends first.
+    let week_leads = week_out.filter(|(_, out)| stops.is_none() && out - seconds < 86_400 && !matches!(forecast(lead), RunsOut(first) if first <= *out && lead.used_percent >= LIKELY));
     if let Some(window) = stops {
         story.say = "Used up".into();
         story.low = true;
         story.sub = if window.resets_at.is_some() { format!("Back {}", reset(window.resets_at, now)) } else { String::new() }.into();
+    } else if let Some((window, out)) = week_leads {
+        // The day only: over a week the pace is too rough for a time.
+        story.say = format!("Week runs out {}", day(Some(out), now)).into();
+        story.low = true;
+        story.sub = format!("{} before it resets", span((window.resets_at.unwrap_or(out) - out).max(0) as u64 * 1000)).into();
     } else {
         match forecast(lead) {
+            // Early in a window the pace often changes, so this is a remark and not the answer.
+            RunsOut(out) if lead.used_percent < LIKELY => {
+                story.say = format!("{:.0}% used", lead.used_percent).into();
+                story.sub = format!("At this pace it could run out {}", around(out, now)).into();
+            }
             RunsOut(out) => {
-                story.say = format!("Runs out {}", reset(Some(out), now)).into();
+                story.say = format!("Runs out {}", around(out, now)).into();
                 story.low = true;
                 story.sub = format!("{} before it resets", span((lead.resets_at.unwrap_or(out) - out).max(0) as u64 * 1000)).into();
+            }
+            // Only the session lasts: a plain "enough" would deny what the week says below.
+            Lasts if week_out.is_some() => {
+                story.say = "Enough for this session".into();
+                story.sub = format!("Resets {}", reset(lead.resets_at, now)).into();
             }
             Lasts => {
                 story.say = "Enough until it resets".into();
@@ -1049,7 +910,9 @@ fn usage_story(state: &Inner, provider: &str, now: u64) -> crate::UsageStory {
         story.line = format!("M{line}").into();
         let ahead = match forecast(window) {
             RunsOut(out) => {
-                story.out_x = x(out as f64) as f32;
+                if window.used_percent >= LIKELY {
+                    story.out_x = x(out as f64) as f32;
+                }
                 Some((x(out as f64), TOP))
             }
             Lasts => state.pace.at_reset(provider, window, now).map(|used| (WIDTH, y(used))),
@@ -1074,11 +937,12 @@ fn usage_story(state: &Inner, provider: &str, now: u64) -> crate::UsageStory {
         story.end = format!("Resets {}", reset(Some(end), now).trim_start_matches("at ")).into();
     }
     // The other limit that matters most: used up, then the first to run out, then the week itself.
-    let other = usage.windows.iter().filter(|window| !std::ptr::eq(*window, lead)).min_by_key(|window| match forecast(window) {
+    // A headline about the week keeps its numbers in view.
+    let other = week_leads.map(|(window, _)| window).or_else(|| usage.windows.iter().filter(|window| !std::ptr::eq(*window, lead)).min_by_key(|window| match forecast(window) {
         _ if window.used_percent >= 100. => (0, 0),
         RunsOut(out) => (1, out),
         _ => (if window.label == "7d" { 2 } else { 3 }, 0),
-    });
+    }));
     if let Some(window) = other {
         story.week = match window.label.as_str() { "7d" => "This week".to_string(), "5h" => "This session".into(), label => label.strip_prefix("7d ").map_or(label.to_string(), |model| format!("This week, {model}")) }.into();
         story.week_percent = window.used_percent.clamp(0., 100.) as f32;
@@ -1086,11 +950,14 @@ fn usage_story(state: &Inner, provider: &str, now: u64) -> crate::UsageStory {
         let words = match forecast(window) {
             _ if ends.is_empty() => String::new(),
             _ if window.used_percent >= 100. => format!("Back {ends}"),
-            RunsOut(out) => format!("Runs out {}", day(Some(out), now)),
+            // The headline has said when it runs out.
+            RunsOut(out) if week_leads.is_none() => format!("Runs out {}", day(Some(out), now)),
+            RunsOut(_) => format!("Resets {ends}"),
             Lasts => format!("Enough until {ends}"),
             Unknown => format!("Resets {ends}"),
         };
         story.week_low = window.used_percent >= 100. || matches!(forecast(window), RunsOut(_));
+        story.week_leads = week_leads.is_some();
         story.week_text = words.into();
         if let Some(end) = window.resets_at.filter(|end| window.label.starts_with("7d") && (0..=WEEK).contains(&(end - seconds))) {
             story.week_mark = ((WEEK - (end - seconds)) as f64 / WEEK as f64) as f32;
@@ -1251,6 +1118,68 @@ mod tests {
         assert_eq!(after(24), format!("tomorrow {}", hour(24)));
         assert_eq!(after(72), format!("Sat {}", hour(72)));
         assert_eq!(after(240), "Jun 20");
+    }
+    #[test]
+    fn the_usage_headline_names_the_limit_that_ends_the_work_first() {
+        let (host, _) = crate::host::NativeHost::from_settings(Default::default());
+        use chrono::TimeZone;
+        // Noon, so that "today" and "tomorrow" do not depend on when the test runs.
+        let noon = chrono::Local.with_ymd_and_hms(2026, 6, 10, 12, 0, 0).unwrap().timestamp();
+        const HOUR: i64 = 3600;
+        // Percent used and hours to the reset, of the session and of the week.
+        let story = |five: (f64, i64), week: (f64, i64), status: &str| {
+            let window = |label: &str, (used, hours): (f64, i64)| nubi_core::state::Window { id: label.into(), label: label.into(), used_percent: used, resets_at: Some(noon + hours * HOUR) };
+            with(&host, |state| {
+                state.usage.insert("claude".into(), nubi_core::state::Usage { provider: "claude".into(), status: status.into(), fetched_ms: None, message: None, windows: vec![window("5h", five), window("7d", week)] });
+                usage_story(state, "claude", noon as u64 * 1000)
+            })
+        };
+        let said = |story: &crate::UsageStory| [story.say.to_string(), story.sub.to_string(), story.week_text.to_string()];
+        let at = |hours: i64| reset(Some(noon + hours * HOUR), noon as u64 * 1000);
+
+        let week = story((7., 2), (91., 73), "ok"); // 95 hours for 91%: 9 more.
+        assert_eq!(said(&week), ["Week runs out today", "2 days before it resets", "Resets Saturday"]);
+        assert!(week.low && week.week_low && week.week_leads);
+        let fresh = story((1., 5), (91., 73), "ok"); // Too early to say anything about the session.
+        assert_eq!(fresh.say, "Week runs out today");
+        let later = story((30., 2), (68., 73), "ok"); // 44 more hours.
+        assert_eq!(said(&later), ["Enough for this session".to_string(), format!("Resets {}", at(2)), "Runs out Friday".into()]);
+        assert!(!later.low && later.week_low && !later.week_leads);
+        let both = story((30., 2), (20., 73), "ok");
+        assert_eq!(said(&both), ["Enough until it resets".to_string(), at(2), "Enough until Saturday".into()]);
+        let session = story((75., 2), (91., 73), "ok"); // The session goes first, in one hour.
+        assert_eq!(said(&session), [format!("Runs out {}", at(1).replace("at ", "around ")), "1 h before it resets".into(), "Runs out today".into()]);
+        let maybe = story((50., 3), (20., 73), "ok"); // 25% an hour, but early: a remark, not a warning.
+        assert_eq!(said(&maybe)[..2], ["50% used".to_string(), format!("At this pace it could run out {}", at(2).replace("at ", "around "))]);
+        assert!(!maybe.low && maybe.out_x < 0.);
+        let used = story((100., 2), (91., 73), "ok");
+        assert_eq!(said(&used), ["Used up".to_string(), format!("Back {}", at(2)), "Runs out today".into()]);
+        let old = story((7., 2), (91., 73), "error"); // Old numbers say nothing about the time ahead.
+        assert_eq!(said(&old), ["7% used".to_string(), format!("Resets {}", at(2)), "Resets Saturday".into()]);
+    }
+    #[test]
+    fn the_usage_line_keeps_its_marks_while_usage_grows() {
+        use nubi_core::host::Host;
+        let (host, _) = crate::host::NativeHost::from_settings(Default::default());
+        let now = nubi_core::state::now_ms();
+        let resets = (now / 1000) as i64 + 2 * 3600;
+        // What the status line of a terminal sends.
+        let report = |used: f64, resets: i64| {
+            host.on_hook(&HookMsg { provider: "claude".into(), event: "StatusLine".into(), tool_input: Some(serde_json::json!({"five_hour": {"used_percentage": used, "resets_at": resets}})), ..Default::default() });
+        };
+        with(&host, |state| for (used, minutes) in [(10., 150), (30., 90), (32., 20)] {
+            state.pace.note("claude", &[nubi_core::state::Window { id: "five_hour".into(), label: "5h".into(), used_percent: used, resets_at: Some(resets) }], now - minutes * 60_000);
+        });
+        // The points before the last one, which is now.
+        let line = || with(&host, |state| { let story = usage_story(state, "claude", now); (story.line.rsplit_once('L').unwrap().0.to_string(), story.used.to_string()) });
+        report(40., resets);
+        let (marks, used) = line();
+        assert_eq!((marks.matches('L').count(), used.as_str()), (2, "40% used"));
+        report(76., resets);
+        assert_eq!(line(), (marks.clone(), "76% used".into()), "more use moves only the last point");
+        report(32., resets);
+        report(88., resets - 5 * 3600);
+        assert_eq!(line(), (marks, "76% used".into()), "idle terminals repeat old numbers");
     }
     #[test]
     fn requests_say_what_they_want_and_hide_no_value() {

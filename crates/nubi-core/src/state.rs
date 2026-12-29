@@ -115,6 +115,16 @@ pub struct Alert {
     pub queued: bool,
 }
 
+/// A quiet question under the closed notch. It stays until it is answered.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Notice {
+    /// "crash" | "daily" | "meeting". There is one of each at most.
+    pub id: String,
+    pub title: String,
+    pub yes: String,
+    pub no: String,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Window {
     pub id: String,
@@ -153,6 +163,8 @@ pub struct Inner {
     pub(crate) carry: Option<crate::work::Carry>,
     /// What happened while the person was away, until they have seen it.
     pub away: Option<crate::work::Away>,
+    /// Oldest first. Only the first is on show.
+    pub notices: Vec<Notice>,
 }
 
 /// Title of a session, if it has one. Claude: last `custom-title` (from `/rename`) in the

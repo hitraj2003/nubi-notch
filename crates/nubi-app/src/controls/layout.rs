@@ -87,7 +87,13 @@ pub const CATALOG: &[Tile] = &[
     Tile { id: "batt", name: "Battery", icon: "batt", section: "Devices", sizes: &[S21, S11, S22, S41], toggle: false },
 ];
 
+/// Stands for every app the person added (see `apps`).
+static APP: Tile = Tile { id: "app", name: "App", icon: "grid", section: "Apps", sizes: &[S11, S21], toggle: true };
+
 pub fn tile(id: &str) -> Option<&'static Tile> {
+    if super::apps::parts(id).is_some() {
+        return Some(&APP);
+    }
     CATALOG.iter().find(|tile| tile.id == id)
 }
 
@@ -400,6 +406,20 @@ mod tests {
         let item = |id: &str, size, at| Item { id: id.into(), size, at };
         assert_eq!(layout.items, [item("wifi", S11, Some((2, 1))), item("batt", S41, None), item("vol", S12, Some((5, 0)))]);
         assert!(tile("launch").is_none(), "it is not in the gallery either");
+    }
+
+    #[test]
+    fn an_app_of_the_person_is_a_tile_like_any_other() {
+        let app = "app:Paint\nC:\\Tools\\paint.exe";
+        let mut layout = Layout { items: Vec::new(), slots: Default::default() };
+        layout.add(app);
+        layout.add(app);
+        layout.cycle(app);
+        let saved = serde_json::to_string(&layout).unwrap();
+        let layout = serde_json::from_str::<Layout>(&saved).unwrap().sanitize();
+        assert_eq!(layout.items, [Item { id: app.into(), size: S21, at: None }]);
+        let broken = Layout { items: vec![Item { id: "app:Paint".into(), size: S11, at: None }], slots: Default::default() };
+        assert!(broken.sanitize().items.is_empty());
     }
 
     #[test]

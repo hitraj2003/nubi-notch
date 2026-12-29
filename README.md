@@ -52,15 +52,24 @@ who is working, stuck, finished or waiting for you.
 
 ### Know if your limit will last
 
-The Usage tab starts with the answer: enough until it resets, or when it runs out at this pace.
-Below it are the 5-hour and weekly limits for Claude and Codex.
+The Usage tab starts with the limit that ends your work first. Once it is clear that it won't
+last, it says around when it runs out. Below it are the 5-hour and weekly limits for Claude and
+Codex, with a line of how you got there.
 
 <img src=".github/assets/usage.webp" width="720" alt="Claude Code and Codex usage limits in Nubi with a forecast until the next reset">
+
+### Tell others what you did today
+
+The **Daily summary** in Tools collects your day from your sessions and Git commits on this PC. Untick
+what should stay out, then your own Claude or Codex writes the text: bullets, paragraphs, a standup,
+a chat message, an email, or your own style. Copy it and you are done. Pick a time in Settings if you
+want Nubi to offer it every day.
 
 ### Control the PC from the same place
 
 Wi-Fi, Bluetooth, volume, brightness, sound output, night light, screenshots and more, as tiles
-you can arrange. The Music tab has playback controls and lyrics.
+you can arrange. Add your own apps as tiles and open them from there. The Music tab has playback
+controls and lyrics.
 
 <img src=".github/assets/controls.webp" width="720" alt="Windows quick controls in the Nubi notch: Wi-Fi, Bluetooth, volume and brightness tiles">
 
@@ -73,8 +82,8 @@ shelf, keep awake, auto-lock and a system monitor.
 
 ### Make it yours
 
-Put the notch on any edge of any monitor. Pick a light or dark look, an accent color and one of
-nine surfaces, from solid black to see-through.
+Put the notch on any edge of any monitor, or let it follow the screen you are using. Pick a light
+or dark look, an accent color and one of nine surfaces, from solid black to see-through.
 
 ## Install
 
@@ -97,7 +106,7 @@ Settings > General.
 | `Ctrl+Alt+D` | Do not disturb, on or off |
 | `Ctrl+Shift+T` | Open Claude or Codex in the folder you have open |
 
-You can change all three in Settings.
+You can change all three in Settings, and add one there that opens the notch with the keyboard.
 
 ## What may come next
 
@@ -106,7 +115,6 @@ These are ideas we are working towards. They have no dates, and some may change 
 **For your agents**
 
 - **Nubi on your phone**: see your agents, reply, pick answers and check usage from iPhone or Android.
-- **Daily work summary**: what your agents did today, ready to read or share.
 
 **For your work day**
 
@@ -114,8 +122,6 @@ These are ideas we are working towards. They have no dates, and some may change 
 
 **For the notch**
 
-- **Follows you**: the notch and its windows open on the screen you are using.
-- **Quick launch**: your own apps as tiles in Controls.
 - **Better lyrics**: lyrics that stay in time with music videos that have a long intro or outro.
 - **Lighter**: a smaller download that uses less memory.
 
@@ -132,8 +138,18 @@ work for Claude Code only, because Codex has no documented way to answer them fr
 
 No. Sessions, clipboard history and notes stay on your PC. Nubi goes online to read your usage from
 Anthropic and OpenAI, to look for updates on GitHub, and to find song lyrics on lrclib.net. You can
-turn off lyrics and automatic downloads. If you use AI to fill in
-a bug report, your description goes to your own Claude or Codex.
+turn off lyrics and automatic downloads.
+
+Two things go to your own Claude or Codex, and only when you ask: what you ticked for a daily summary,
+with its text and your style example, and your description when you let AI fill in a bug report.
+
+For the daily summary, Nubi keeps a note of each finished turn on your PC for 90 days. You can turn
+that off in Settings.
+
+### What happens if Nubi crashes?
+
+It writes a few facts about the crash to a file on your PC. At the next start it asks once whether you
+want to report it. You see the whole report first, and nothing is sent by itself.
 
 ### Where do the usage numbers come from?
 
@@ -148,7 +164,8 @@ Claude Code and Codex carry on in the terminal as if Nubi were not there.
 
 ### Does it keep my clipboard history?
 
-Only in memory. The list is gone when Nubi closes.
+Only in memory. The list is cleared when Nubi closes and when the PC goes to sleep. Clips you pinned
+stay through sleep.
 
 ### What does it change on my PC?
 

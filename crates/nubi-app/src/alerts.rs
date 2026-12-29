@@ -169,7 +169,7 @@ impl Alerts {
             .ok_or("alert surface unavailable")?
             .popup
         {
-            let (width, height, scale) = popup.place(settings.monitor)?;
+            let (width, height, scale) = popup.place(crate::screen::wanted(&settings))?;
             ui.global::<Theme>().set_scale(scale);
             ui.window()
                 .set_size(slint::PhysicalSize::new(width, height));
@@ -200,8 +200,13 @@ impl Alerts {
         ui.show().map_err(|e| e.to_string())?;
         Ok(())
     }
+    /// A message is on show, moves or waits.
+    pub fn busy(&self) -> bool {
+        self.surface.is_some() || !self.queue.ready.is_empty() || !self.queue.delayed.is_empty()
+    }
+
     pub fn tick(&mut self) -> Result<(), String> {
-        if self.surface.is_none() && self.queue.ready.is_empty() && self.queue.delayed.is_empty() {
+        if !self.busy() {
             return Ok(());
         }
         let now = self.clock.elapsed().as_millis() as u64;
@@ -251,7 +256,7 @@ impl Alerts {
                     return Ok(());
                 };
                 let popup = Popup::new(handle)?;
-                let monitor = with(&self.host, |state| state.settings.monitor);
+                let monitor = with(&self.host, |state| crate::screen::wanted(&state.settings));
                 let (width, height, scale) = popup.place(monitor)?;
                 surface.ui.global::<Theme>().set_scale(scale);
                 surface

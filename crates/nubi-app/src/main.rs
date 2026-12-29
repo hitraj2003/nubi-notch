@@ -8,6 +8,8 @@ mod alert_text;
 mod alerts;
 mod backdrop;
 mod controls;
+mod crash;
+mod daily;
 mod tools;
 mod media;
 mod icon_frames;
@@ -17,14 +19,17 @@ mod motion;
 mod native;
 mod notch;
 mod notifications;
+mod pace;
 mod panel_logic;
 mod panel_services;
 mod panel_settings;
+mod screen;
 mod shape;
 mod singleton;
 mod sounds;
 mod surface;
 mod spring;
+mod today;
 mod tray;
 mod ui;
 #[cfg(test)]
@@ -36,7 +41,7 @@ mod watch;
 
 slint::include_modules!();
 
-use nubi_core::{hook_client, native_host, session_actions};
+use nubi_core::{hook_client, session_actions};
 
 fn main() {
     if let Err(error) = run() {
@@ -79,12 +84,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 1
             })
         }
-        Some(origin) if native_host::is_native_call(origin) => {
-            std::process::exit(native_host::run(origin))
-        }
         _ => {}
     }
     std::thread::spawn(nubi_core::hooks_config::refresh_shim);
+    std::thread::spawn(nubi_core::settings::forget_browser_helper);
     let mut action = None;
     let mut exit_after = None;
     for argument in arguments.iter().skip(1) {
@@ -92,6 +95,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--settings" => action = Some(singleton::Action::Settings),
             "--agents" => action = Some(singleton::Action::Agents),
             "--launcher" => action = Some(singleton::Action::Launcher),
+            "--panic" | "--fault" if nubi_core::isolation::development() => crash::plan(argument),
             _ if argument.starts_with("--exit-after=") && nubi_core::isolation::development() => {
                 exit_after = Some(std::time::Duration::from_secs(argument[13..].parse()?));
             }
@@ -105,11 +109,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     else {
         return Ok(());
     };
+    crash::start();
     let (host, events) = host::NativeHost::new();
+    crash::offer(&host);
     let (shutdown, stop) = tokio::sync::oneshot::channel::<()>();
     let worker_host = host.clone();
     let handle = runtime.handle().clone();
     let services = std::thread::spawn(move || {
+        // Old notes of the daily summary go once, at start.
+        std::thread::spawn(|| {
+            nubi_core::activity::clean(&nubi_core::settings::data_dir(), chrono::Local::now().date_naive())
+        });
         runtime.block_on(async move {
             use nubi_core::host::Host;
             let pipe_host = worker_host.clone();
@@ -122,6 +132,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             });
             nubi_core::poller::start(worker_host.clone());
             agents::start(worker_host.clone());
+            daily::start(worker_host.clone());
+            today::start(worker_host.clone());
             updater::start(worker_host);
             let _ = stop.await;
         });

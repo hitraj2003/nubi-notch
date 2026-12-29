@@ -1,0 +1,163 @@
+// The Daily summary page: the text once there is one and the day's lines with tick boxes. The writer stays at the bottom.
+import { Theme } from "theme.slint";
+import { PanelData } from "panel-data.slint";
+import { Caption, Choice, Dropdown, TextField } from "panel-fields.slint";
+import { Paint, PanelInk, PanelName, PanelPress, PanelButton, PanelRound, PanelSwitcher, PanelGroup, PanelGlyph, Hair } from "panel-widgets.slint";
+
+export struct DailyRow { id: string, kind: string, text: string, detail: string, state: string, ticked: bool, own: bool }
+export struct DailyGroup { key: string, name: string, rows: [DailyRow] }
+
+export global DailyData {
+    in property <string> date;
+    // "idle" | "loading" | "empty" | "brief"
+    in property <string> stage: "idle";
+    in property <[DailyGroup]> groups;
+    in property <bool> any-ticked;
+    // The agent whose work stays out: "", "claude" or "codex".
+    in property <string> without;
+    // Who writes: "Claude" or "Codex", empty when neither is installed.
+    in property <string> writer;
+    // The text on show, counted from 1, and how many there are.
+    in property <int> place;
+    in property <int> places;
+    // The message that shows how the person writes.
+    in property <string> style;
+    in-out property <bool> teaching;
+    // Lines the person added: a new one is scrolled into view.
+    in property <int> own-count;
+    in-out property <int> length: 1; // 0 short, 1 long.
+    // How the next summary is written. Same order as `FORMATS` in nubi-core.
+    in property <int> format;
+    out property <[string]> formats: root.style == "" ? ["Bullets", "Paragraphs", "Standup", "Team chat", "Email"] : ["Bullets", "Paragraphs", "Standup", "Team chat", "Email", "My style"];
+    callback pick-format(int);
+    in property <bool> writing;
+    in property <string> error;
+    in property <string> text;
+    in property <bool> written;
+    callback show-today();
+    callback entered();
+    callback left();
+    callback tick(string);
+    callback pick(string);
+    callback add(string);
+    callback remove(string);
+    callback write();
+    callback make-list();
+    callback edited(string);
+    callback rewrite(string);
+    callback turn(int);
+    callback teach(string);
+}
+
+component LineRow inherits Rectangle {
+    in property <DailyRow> line;
+    in property <bool> first;
+    height: words.preferred-height;
+    if !root.first : Hair { }
+    PanelPress { x: 6px; y: 4px; width: parent.width - 12px; height: parent.height - 8px; border-radius: 14px; shrink: 0.99;
+        label: (root.line.kind == "" ? "" : root.line.kind + ": ") + root.line.text + (root.line.state == "" ? "" : ", " + root.line.state) + (root.line.detail == "" ? "" : ", " + root.line.detail);
+        checkable: true; checked: root.line.ticked; accessible-role: checkbox;
+        clicked => { DailyData.tick(root.line.id); } }
+    Rectangle { x: 21px; y: 15px; width: 18px; height: 18px; border-radius: 6px; // Its row is the target.
+        background: root.line.ticked ? Theme.acc : transparent;
+        border-width: root.line.ticked && !Theme.high-contrast ? 0px : 1.5px; border-color: Theme.high-contrast ? Theme.ink : Paint.ink-3;
+        if root.line.ticked : PanelGlyph { x: 3px; y: 3px; width: 12px; height: 12px; name: "check"; ink: Theme.panel-accent == "yellow" && !Theme.high-contrast ? black : Theme.acc-ink; }
+    }
+    words := VerticalLayout { x: 54px; y: 0px; width: parent.width - 54px - (root.line.own ? 56px : 20px); height: self.preferred-height; padding-top: 14px; padding-bottom: 14px; spacing: 2px;
+        if root.line.kind != "" : PanelInk { text: root.line.kind; font-family: Theme.semibold; font-weight: 600; color: root.line.ticked ? Theme.ink : Paint.ink-2; }
+        PanelInk { text: root.line.text; wrap: word-wrap; overflow: elide; max-height: 40px; vertical-alignment: top; color: root.line.ticked ? Theme.ink : Paint.ink-2; }
+        if root.line.detail != "" || root.line.state != "" : HorizontalLayout { spacing: 8px;
+            if root.line.state != "" : Caption { text: root.line.state; color: root.line.state == "Failed" ? Paint.bad : Theme.warn; font-weight: 600; wrap: no-wrap; horizontal-stretch: 0; }
+            Caption { text: root.line.detail; horizontal-stretch: 1; }
+        }
+    }
+    if root.line.own : PanelRound { x: parent.width - 46px; y: 8px; glyph: "close"; label: "Remove " + root.line.text; hint: "Remove"; clicked => { DailyData.remove(root.line.id); } }
+}
+
+export component DailyView inherits VerticalLayout {
+    spacing: 12px;
+    private property <bool> copied;
+    Timer { interval: 2s; running: root.copied; triggered => { root.copied = false; } }
+
+    if DailyData.written : PanelGroup {
+        VerticalLayout { padding: 14px; spacing: 10px;
+            Rectangle { height: max(32px, sizer.preferred-height + 20px);
+                // Measures the text, so the field is as high as it.
+                sizer := Text { x: 12px; y: 9px; width: parent.width - 24px; text: DailyData.text + " "; font-family: Theme.font; font-size: 14px; wrap: word-wrap; visible: false; }
+                field := TextField { x: 0px; y: 0px; width: parent.width; height: parent.height; multiline: true; label: "Your summary"; text: DailyData.text;
+                    edited => { DailyData.edited(self.text); } }
+                property <string> fresh: DailyData.text;
+                changed fresh => { if field.text != self.fresh { field.text = self.fresh; } }
+            }
+            // Another version of the text. The one before stays under "Earlier".
+            if DailyData.writer != "" : HorizontalLayout { height: 32px; spacing: 6px; alignment: start;
+                for change in [{ key: "shorter", name: "Shorter" }, { key: "longer", name: "Longer" }, { key: "formal", name: "Formal" }, { key: "casual", name: "Casual" }] :
+                    PanelButton { text: change.name; enabled: !DailyData.writing; clicked => { DailyData.rewrite(change.key); } }
+            }
+            if DailyData.writer != "" : HorizontalLayout { height: 32px; spacing: 6px; alignment: start;
+                for change in [{ key: "bullets", name: "Bullets" }, { key: "paragraph", name: "Paragraph" }, { key: "spelling", name: "Fix spelling" }] :
+                    PanelButton { text: change.name; enabled: !DailyData.writing; clicked => { DailyData.rewrite(change.key); } }
+                if DailyData.style != "" : PanelButton { text: "My style"; enabled: !DailyData.writing; clicked => { DailyData.rewrite("style"); } }
+            }
+            HorizontalLayout { height: 32px; spacing: 6px;
+                if DailyData.places > 1 : PanelButton { text: "Earlier"; label: "Earlier text"; quiet: true; enabled: DailyData.place > 1; clicked => { DailyData.turn(-1); } }
+                if DailyData.places > 1 : PanelInk { text: DailyData.place + " of " + DailyData.places; font-size: 13px; color: Paint.ink-2; vertical-alignment: center; }
+                if DailyData.places > 1 : PanelButton { text: "Later"; label: "Later text"; quiet: true; enabled: DailyData.place < DailyData.places; clicked => { DailyData.turn(1); } }
+                if DailyData.writing : PanelInk { text: "Writing…"; font-size: 13px; color: Paint.ink-2; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                PanelButton { text: root.copied ? "Copied" : "Copy"; label: "Copy the summary"; clicked => { PanelData.action("copy", field.text); root.copied = true; } }
+            }
+        }
+    }
+
+    for group in DailyData.groups : VerticalLayout { spacing: 6px;
+        HorizontalLayout { padding-left: 20px; PanelName { text: group.name; font-size: 13px; color: Paint.ink-2; height: 20px; overflow: elide; } }
+        PanelGroup { for line[i] in group.rows : LineRow { line: line; first: i == 0; } }
+    }
+
+    if DailyData.groups.length == 0 : Caption { horizontal-alignment: center;
+        text: DailyData.without == "" ? "No lines yet." : "No work by " + (DailyData.without == "claude" ? "Codex" : "Claude") + " today."; }
+}
+
+// Stays at the bottom of the page while the lines scroll above it.
+export component DailyBar inherits Rectangle {
+    in property <length> left;
+    in property <length> column;
+    height: rows.preferred-height; background: Paint.page;
+    Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Paint.line; }
+    rows := VerticalLayout { x: root.left; y: 0px; width: root.column; height: self.preferred-height; padding-top: 14px; padding-bottom: 14px; spacing: 10px;
+        if DailyData.teaching : VerticalLayout { spacing: 10px;
+            PanelInk { text: "Teach your style"; font-family: Theme.semibold; font-weight: 600; }
+            Caption { text: "Paste a message you wrote yourself. Your summaries then follow its format and tone, not what it says."; }
+            example := TextField { height: 120px; multiline: true; reveals: false; label: "A message you wrote"; text: DailyData.style;
+                placeholder: "Hi team, today I…"; init => { self.focus(); } }
+            HorizontalLayout { spacing: 8px; height: 32px; alignment: start;
+                PanelButton { primary: true; reveals: false; text: "Save"; enabled: example.text != "" && example.text != DailyData.style; clicked => { DailyData.teach(example.text); DailyData.teaching = false; } }
+                PanelButton { reveals: false; text: "Cancel"; clicked => { DailyData.teaching = false; } }
+                if DailyData.style != "" : PanelButton { reveals: false; quiet: true; text: "Forget my style"; clicked => { DailyData.teach(""); DailyData.teaching = false; } }
+            }
+        }
+        if !DailyData.teaching : HorizontalLayout { spacing: 8px; height: 32px;
+            entry := TextField { horizontal-stretch: 1; reveals: false; label: "Add a line"; placeholder: "Add a line"; accepted => { DailyData.add(self.text); self.text = ""; } }
+            PanelButton { reveals: false; text: "Add"; enabled: entry.text != ""; clicked => { DailyData.add(entry.text); entry.text = ""; } }
+        }
+        if !DailyData.teaching && DailyData.error != "" : PanelInk { text: DailyData.error; color: Paint.bad; wrap: word-wrap; }
+        if !DailyData.teaching : HorizontalLayout { spacing: 8px; height: 32px;
+            if DailyData.writer != "" : Dropdown { up: true; label: "Format of the summary"; model: DailyData.formats; current-index: DailyData.format; selected(index, name) => { DailyData.pick-format(index); } }
+            VerticalLayout { alignment: center; horizontal-stretch: 1;
+                Caption { text: DailyData.writer == "" ? "Claude and Codex are not installed, so Nubi makes a plain list." : "Your own " + DailyData.writer + " writes it from the ticked lines."; } }
+            if DailyData.writer != "" : PanelButton { reveals: false; quiet: true; text: DailyData.style == "" ? "Teach your style" : "Your style"; clicked => { DailyData.teaching = true; } }
+        }
+        if !DailyData.teaching : HorizontalLayout { spacing: 8px; height: 32px; alignment: start;
+            // Whose work goes in: one or both.
+            for name[i] in ["Claude", "Codex"] : Choice { reveals: false; text: name; label: name + "'s work"; checked: DailyData.without != (i == 0 ? "claude" : "codex");
+                toggled => { DailyData.pick(i == 0 ? "claude" : "codex"); } }
+            PanelSwitcher { labels: ["Short", "Long"]; selected <=> DailyData.length; }
+            if DailyData.writer != "" : PanelButton { primary: true; reveals: false;
+                text: DailyData.writing ? "Writing…" : DailyData.error != "" ? "Try again" : DailyData.written ? "Write again" : "Write summary";
+                enabled: !DailyData.writing && DailyData.any-ticked; clicked => { DailyData.write(); } }
+            if DailyData.writer == "" || DailyData.error != "" : PanelButton { primary: DailyData.writer == ""; reveals: false; text: "Make a list";
+                enabled: !DailyData.writing && DailyData.any-ticked; clicked => { DailyData.make-list(); } }
+        }
+    }
+}

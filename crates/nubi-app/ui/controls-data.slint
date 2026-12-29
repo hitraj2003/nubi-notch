@@ -16,6 +16,9 @@ export struct ControlTile {
     problem: bool,
     // False when Nubi cannot switch this tile on this PC; the tile dims and a tap does nothing.
     available: bool,
+    // An app the person added, and its picture. Empty until Windows gave it.
+    app: bool,
+    picture: image,
     // Slider tiles (bri, vol): 0..100.
     value: float,
 }
@@ -63,6 +66,8 @@ export global ControlsData {
     callback end-preview();
     callback remove(string);
     callback add(string);
+    // Asks Windows for an app to add.
+    callback pick-app();
     callback reset();
     callback undo();
     callback toggle-mute();

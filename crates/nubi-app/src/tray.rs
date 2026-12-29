@@ -64,6 +64,7 @@ pub struct Shortcuts {
     current: Vec<HotKey>,
     pub launch: Option<u32>,
     pub agents: Option<u32>,
+    pub notch: Option<u32>,
 }
 
 impl Shortcuts {
@@ -73,11 +74,12 @@ impl Shortcuts {
             current: Vec::new(),
             launch: None,
             agents: None,
+            notch: None,
         })
     }
 
     pub fn apply(&mut self, settings: &Settings) -> Result<(), String> {
-        let keys @ [dnd, launch, agents] = parse_shortcuts(settings)?;
+        let keys @ [dnd, launch, agents, notch] = parse_shortcuts(settings)?;
         let next: Vec<_> = keys.into_iter().flatten().collect();
         // Keep existing registrations while testing new combinations.
         let mut added = Vec::new();
@@ -86,7 +88,7 @@ impl Shortcuts {
                 for registered in added {
                     self.manager.unregister(registered).map_err(|e| e.to_string())?;
                 }
-                let shortcut = if Some(*key) == dnd { &settings.dnd_hotkey } else if Some(*key) == agents { &settings.agents_hotkey } else { &settings.launch_hotkey };
+                let shortcut = if Some(*key) == dnd { &settings.dnd_hotkey } else if Some(*key) == agents { &settings.agents_hotkey } else if Some(*key) == notch { &settings.notch_hotkey } else { &settings.launch_hotkey };
                 return Err(format!("Another app already uses {}. Pick different keys or turn this off.", crate::panel_settings::key_names(shortcut).join(" + ")));
             }
             added.push(*key);
@@ -97,6 +99,7 @@ impl Shortcuts {
         self.current = next;
         self.launch = launch.map(|hotkey| hotkey.id());
         self.agents = agents.map(|hotkey| hotkey.id());
+        self.notch = notch.map(|hotkey| hotkey.id());
         Ok(())
     }
 }
@@ -107,8 +110,8 @@ impl Drop for Shortcuts {
     }
 }
 
-/// Do not disturb, the launcher and the Agents window.
-pub fn parse_shortcuts(settings: &Settings) -> Result<[Option<HotKey>; 3], String> {
+/// Do not disturb, the launcher, the Agents window and the notch.
+pub fn parse_shortcuts(settings: &Settings) -> Result<[Option<HotKey>; 4], String> {
     let parse = |text: &str| {
         if text.trim().is_empty() {
             Ok(None)
@@ -123,8 +126,9 @@ pub fn parse_shortcuts(settings: &Settings) -> Result<[Option<HotKey>; 3], Strin
         None
     };
     let agents = parse(&settings.agents_hotkey)?;
-    let keys = [dnd, launch, agents];
-    if (1..3).any(|index| keys[index].is_some() && keys[..index].contains(&keys[index])) {
+    let notch = parse(&settings.notch_hotkey)?;
+    let keys = [dnd, launch, agents, notch];
+    if (1..keys.len()).any(|index| keys[index].is_some() && keys[..index].contains(&keys[index])) {
         return Err("Two shortcuts use the same keys. Pick different keys for one of them.".into());
     }
     Ok(keys)
@@ -147,5 +151,21 @@ mod tests {
         assert!(parse_shortcuts(&settings).is_err());
         settings.agents_hotkey.clear();
         assert!(parse_shortcuts(&settings).unwrap()[2].is_none());
+    }
+
+    #[test]
+    fn the_keys_that_open_the_notch_are_a_fourth_shortcut() {
+        let mut settings = Settings::default();
+        assert!(parse_shortcuts(&settings).unwrap()[3].is_none(), "no keys are taken unasked");
+        settings.notch_hotkey = "ctrl+alt+n".into();
+        let keys = parse_shortcuts(&settings).unwrap();
+        assert!(keys.iter().all(Option::is_some));
+        assert!((1..4).all(|index| !keys[..index].contains(&keys[index])));
+        for other in [&settings.dnd_hotkey, &settings.launch_hotkey, &settings.agents_hotkey] {
+            let same = Settings { notch_hotkey: other.clone(), ..settings.clone() };
+            assert!(parse_shortcuts(&same).is_err(), "{other}");
+        }
+        settings.notch_hotkey = "not keys".into();
+        assert!(parse_shortcuts(&settings).is_err());
     }
 }

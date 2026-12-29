@@ -26,6 +26,9 @@ mod runtime_tests;
 #[cfg(test)]
 use crate::updater;
 
+/// Pages of the Nubi window: 0 to 3 are the first names of the side list, 4 is Settings.
+pub(crate) const DAILY_PAGE: i32 = 5;
+
 pub(crate) fn hwnd(window: &slint::Window) -> Option<isize> {
     let owner = window.window_handle();
     let handle = owner.window_handle().ok()?;
@@ -38,7 +41,7 @@ pub(crate) fn hwnd(window: &slint::Window) -> Option<isize> {
 
 // Show requests can precede Winit's HWND creation. Once it exists, request a
 // native redraw as well: Slint's coalesced request can retain the pre-show frame.
-fn present_window<T: ComponentHandle + 'static>(weak: slint::Weak<T>, taskbar: bool, retries: u8) {
+fn present_window<T: ComponentHandle + 'static>(weak: slint::Weak<T>, taskbar: bool, here: Option<nubi_core::settings::Settings>, retries: u8) {
     Timer::single_shot(Duration::from_millis(16), move || {
         let Some(panel) = weak.upgrade() else {
             return;
@@ -48,9 +51,12 @@ fn present_window<T: ComponentHandle + 'static>(weak: slint::Weak<T>, taskbar: b
         }
         if hwnd(panel.window()).is_none() {
             if retries > 0 {
-                present_window(weak, taskbar, retries - 1);
+                present_window(weak, taskbar, here, retries - 1);
             }
             return;
+        }
+        if let (Some(handle), Some(settings)) = (hwnd(panel.window()), &here) {
+            crate::screen::open_here(handle, settings);
         }
         foreground(panel.window());
         if let Some(handle) = hwnd(panel.window()) {
@@ -127,6 +133,40 @@ fn by_keyboard(event: &WindowEvent) -> Option<bool> {
     }
 }
 
+/// With Caps Lock on, Ctrl+A arrives as "A". Slint knows only the small letter, so it is sent in its place.
+#[derive(Default)]
+struct CapsKeys(slint::winit_030::winit::keyboard::ModifiersState);
+
+impl CapsKeys {
+    fn small(&self, text: &str) -> Option<String> {
+        // Ctrl with Alt is AltGr, which writes characters.
+        let shortcut = self.0.control_key() && !self.0.shift_key() && !self.0.alt_key();
+        Some(text.to_lowercase()).filter(|small| shortcut && small != text)
+    }
+    /// True when the event was replaced and must go no further.
+    fn replaced(&mut self, window: &slint::Window, event: &WindowEvent) -> bool {
+        use slint::winit_030::winit::{event::ElementState, keyboard::Key};
+        match event {
+            WindowEvent::ModifiersChanged(held) => self.0 = held.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Key::Character(text) = &event.logical_key {
+                    if let Some(small) = self.small(text) {
+                        let text = small.into();
+                        window.dispatch_event(match event.state {
+                            ElementState::Pressed if event.repeat => slint::platform::WindowEvent::KeyPressRepeated { text },
+                            ElementState::Pressed => slint::platform::WindowEvent::KeyPressed { text },
+                            ElementState::Released => slint::platform::WindowEvent::KeyReleased { text },
+                        });
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
 fn foreground(window: &slint::Window) {
     if let Some(handle) = hwnd(window) {
         unsafe {
@@ -157,22 +197,10 @@ fn present_runtime<T: ComponentHandle + 'static>(weak: slint::Weak<T>, retries: 
         }
         window.with_winit_window(|native| {
             use slint::winit_030::winit::{dpi, window::WindowLevel};
-            let monitor = native
-                .current_monitor()
-                .or_else(|| native.primary_monitor());
-            if let Some(monitor) = monitor {
-                let scale = monitor.scale_factor();
-                let origin = monitor.position();
-                let size = monitor.size();
-                let (width, height) = (340., 176.);
-                let _ = native.request_inner_size(dpi::LogicalSize::new(width, height));
-                let width = (width * scale).round() as i32;
-                let height = (height * scale).round() as i32;
-                let (x, y) = (
-                    (size.width as i32 - width) / 2,
-                    (size.height as i32 - height) / 2,
-                );
-                native.set_outer_position(dpi::PhysicalPosition::new(origin.x + x, origin.y + y));
+            let (width, height) = (340., 176.);
+            let _ = native.request_inner_size(dpi::LogicalSize::new(width, height));
+            if let Some((x, y)) = crate::screen::middle(width, height) {
+                native.set_outer_position(dpi::PhysicalPosition::new(x, y));
             }
             native.set_window_level(WindowLevel::AlwaysOnTop);
             native.focus_window();
@@ -404,6 +432,19 @@ impl Surfaces {
         match action {
             Action::Settings => self.settings()?,
             Action::Agents => self.agents()?,
+            Action::Crash => {
+                self.settings()?;
+                if let (Some(panel), Some(state)) = (&self.panel, &self.panel_state) {
+                    crate::crash::open_form(panel, state);
+                }
+            }
+            Action::Daily => {
+                self.settings()?;
+                if let Some(panel) = &self.panel {
+                    panel.invoke_navigate(DAILY_PAGE);
+                    crate::daily::load(chrono::Local::now().date_naive());
+                }
+            }
             Action::Launcher => {
                 // Read the foreground window before showing or focusing any Nubi surface.
                 let host = self.host.clone();
@@ -418,6 +459,10 @@ impl Surfaces {
     fn settings(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         if self.panel.is_none() {
             let panel = ParityPanel::new()?;
+            let mut caps = CapsKeys::default();
+            panel.window().on_winit_window_event(move |window, event| {
+                if caps.replaced(window, event) { EventResult::PreventDefault } else { EventResult::Propagate }
+            });
             panel.global::<crate::IconFrames>().on_rotated(crate::icon_frames::rotated);
             panel.global::<crate::IconFrames>().on_bell(crate::icon_frames::bell);
             let state = self
@@ -440,6 +485,7 @@ impl Surfaces {
             self.panel = Some(panel);
         }
         let panel = self.panel.as_ref().unwrap();
+        let here = self.opens(panel.window());
         panel.show()?;
         panel.invoke_take_focus();
         if let Some(state) = &self.panel_state {
@@ -449,7 +495,7 @@ impl Surfaces {
                 .set_monitors(panel, nubi_core::winutil::monitor_list());
         }
         foreground(panel.window());
-        present_window(panel.as_weak(), false, 60);
+        present_window(panel.as_weak(), false, here, 60);
         Ok(())
     }
 
@@ -457,7 +503,11 @@ impl Surfaces {
         if self.watch.is_none() {
             let ui = crate::AgentsWindow::new()?;
             let weak = ui.as_weak();
-            ui.window().on_winit_window_event(move |_, event| {
+            let mut caps = CapsKeys::default();
+            ui.window().on_winit_window_event(move |window, event| {
+                if caps.replaced(window, event) {
+                    return EventResult::PreventDefault;
+                }
                 if let (Some(keys), Some(ui)) = (by_keyboard(event), weak.upgrade()) {
                     ui.global::<crate::Kit>().set_keys(keys);
                 }
@@ -469,10 +519,16 @@ impl Surfaces {
         let (ui, watch) = self.watch.as_ref().unwrap();
         // The right colors and rows from the first frame.
         watch.borrow_mut().tick(ui);
+        let here = self.opens(ui.window());
         ui.show()?;
         foreground(ui.window());
-        present_window(ui.as_weak(), true, 60);
+        present_window(ui.as_weak(), true, here, 60);
         Ok(())
+    }
+
+    /// The settings for a window that opens now. One that is open already stays where the person put it.
+    fn opens(&self, window: &slint::Window) -> Option<nubi_core::settings::Settings> {
+        (!window.is_visible()).then(|| with(&self.host, |state| state.settings.clone()))
     }
 
     /// The Agents window while it is on show.
@@ -566,7 +622,11 @@ impl Surfaces {
         });
         let weak = ui.as_weak();
         let mut activated = false;
-        ui.window().on_winit_window_event(move |_, event| {
+        let mut caps = CapsKeys::default();
+        ui.window().on_winit_window_event(move |window, event| {
+            if caps.replaced(window, event) {
+                return EventResult::PreventDefault;
+            }
             match event {
                 WindowEvent::Focused(true) => activated = true,
                 WindowEvent::Focused(false) if activated => {
@@ -660,9 +720,10 @@ pub fn run(
     let reduced = settings.reduce_motion || native::system_reduced_motion();
     ui.global::<Theme>().set_reduced(reduced);
     models(&ui, &host);
-    let _controls = crate::controls::Controls::connect(&ui);
-    let _music = crate::media::Music::connect(&ui);
+    let controls = crate::controls::Controls::connect(&ui);
+    let music = crate::media::Music::connect(&ui);
     let _tools = crate::tools::Tools::connect(&ui, host.clone());
+    host.today.bind(&ui, &host);
     let notch = Notch::connect(&ui, host.clone());
     let weak = ui.as_weak();
     ui.global::<crate::NotchData>().on_focus_input(move || {
@@ -696,7 +757,11 @@ pub fn run(
     let frame_timer = Timer::default();
     let mut next_frame = Instant::now();
     let mut traced_monitor = false;
-    ui.window().on_winit_window_event(move |_, event| {
+    let mut caps = CapsKeys::default();
+    ui.window().on_winit_window_event(move |window, event| {
+        if caps.replaced(window, event) {
+            return EventResult::PreventDefault;
+        }
         // A file dragged over the notch switches to the shelf, and a drop anywhere on the
         // notch is kept: the user cannot open the shelf first while holding a file.
         if let WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_) = event {
@@ -744,13 +809,16 @@ pub fn run(
             let due = now >= next_frame;
             let mut motion = frame_motion.borrow_mut();
             let loops = frame_animated.get() && !ui.global::<Theme>().get_reduced();
-            // Ambient loops (rings, refresh spin) cap at 60 Hz. Springs
-            // keep the monitor rate. Full-rate software redraws of the whole notch
-            // on 120-165 Hz screens starved the event loop and felt laggy.
+            // Ambient loops are capped: the refresh spin at 60 Hz, the slow breathing of the marks
+            // (1.4 s) at 30 Hz, where no step can be seen. Springs keep the monitor rate.
+            // Full-rate software redraws of the whole notch on 120-165 Hz screens starved the
+            // event loop and felt laggy.
             let interval = if motion.active() || !loops {
                 interval
-            } else {
+            } else if ui.global::<crate::NotchData>().get_refreshing() {
                 interval.max(Duration::from_micros(16_667))
+            } else {
+                interval.max(Duration::from_micros(33_333))
             };
             if due {
                 let following = next_frame + interval;
@@ -798,10 +866,11 @@ pub fn run(
     let shortcuts = Rc::new(RefCell::new(Shortcuts::new()?));
     // On a line of its own: inside `if let` the borrow would last into the block, and the second one would panic.
     let applied = shortcuts.borrow_mut().apply(&settings);
+    let mut keys_clash = applied.as_ref().err().cloned().unwrap_or_default();
     if let Err(error) = applied {
         eprintln!("[nubi] shortcuts: {error}");
         // Keys of its own came later than the other two: they must not take those along.
-        let _ = shortcuts.borrow_mut().apply(&nubi_core::settings::Settings { agents_hotkey: String::new(), ..settings.clone() });
+        let _ = shortcuts.borrow_mut().apply(&nubi_core::settings::Settings { agents_hotkey: String::new(), notch_hotkey: String::new(), ..settings.clone() });
     }
     let surfaces = Rc::new(RefCell::new(Surfaces {
         host: host.clone(),
@@ -833,17 +902,40 @@ pub fn run(
         .on_close_requested(|| slint::CloseRequestResponse::KeepWindowShown);
     ui.show()?;
     let tray = Tray::new(&host)?;
+    // Their own channels would wait for the next turn of the loop: these wake it.
+    let (menu_sender, menu_events) = std::sync::mpsc::channel();
+    tray_icon::menu::MenuEvent::set_event_handler(Some(move |event| {
+        let _ = menu_sender.send(event);
+        crate::pace::wake();
+    }));
+    let (tray_sender, tray_events) = std::sync::mpsc::channel();
+    tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
+        // Moves over the icon say nothing here.
+        if matches!(event, tray_icon::TrayIconEvent::Click { .. }) {
+            let _ = tray_sender.send(event);
+            crate::pace::wake();
+        }
+    }));
+    let (key_sender, key_events) = std::sync::mpsc::channel();
+    global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(move |event| {
+        let _ = key_sender.send(event);
+        crate::pace::wake();
+    }));
     let mut native_window: Option<native::NativeWindow> = None;
     let mut inside = false;
+    let mut notch_keys = crate::notch::NotchKeys::default();
     let mut rested = (0, 0); // Where the pointer last was over the notch.
     let mut focused = false;
+    let mut notch_screen = 0;
     let mut hover = None;
     let mut last_refresh = Instant::now();
     let start = Instant::now();
     let weak = ui.as_weak();
-    let timer = Timer::default();
+    let timer = Rc::new(Timer::default());
+    crate::pace::set(Some(timer.clone()));
+    let mut pace = crate::pace::Pace::new(start);
     let mut initial = action;
-    timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+    timer.start(TimerMode::Repeated, crate::pace::FAST, move || {
         let Some(ui) = weak.upgrade() else {
             return;
         };
@@ -889,6 +981,11 @@ pub fn run(
                     ui.invoke_pill_clicked();
                     Ok(())
                 }
+                UiEvent::ShowDay => {
+                    crate::daily::show_in_notch(&ui);
+                    ui.invoke_pill_clicked();
+                    Ok(())
+                }
                 UiEvent::Update => {
                     notch.borrow_mut().update_notice(&ui);
                     Ok(())
@@ -898,7 +995,7 @@ pub fn run(
                 eprintln!("[nubi] UI: {error}");
             }
         }
-        while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+        while let Ok(event) = menu_events.try_recv() {
             match event.id.0.as_str() {
                 "open" => {
                     let _ = surfaces.borrow_mut().settings();
@@ -921,7 +1018,7 @@ pub fn run(
                 _ => {}
             }
         }
-        while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+        while let Ok(event) = tray_events.try_recv() {
             if matches!(
                 event,
                 tray_icon::TrayIconEvent::Click {
@@ -933,12 +1030,14 @@ pub fn run(
                 let _ = surfaces.borrow_mut().settings();
             }
         }
-        while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
+        while let Ok(event) = key_events.try_recv() {
             if event.state == global_hotkey::HotKeyState::Pressed {
                 if Some(event.id) == shortcuts.borrow().launch {
                     let _ = surfaces.borrow_mut().activate(Action::Launcher);
                 } else if Some(event.id) == shortcuts.borrow().agents {
                     let _ = surfaces.borrow_mut().activate(Action::Agents);
+                } else if Some(event.id) == shortcuts.borrow().notch {
+                    notch_keys.hotkey(&ui, &notch);
                 } else {
                     host.toggle_dnd();
                 }
@@ -954,9 +1053,20 @@ pub fn run(
                 ui.global::<crate::NotchData>().set_input_focused(false);
                 ui.set_menu_key("".into());
                 notch.borrow().release_holds();
+                // A dialog of the notch, such as "choose an app", is part of it.
+                if !native.owns_front() {
+                    notch_keys.left(&ui, inside);
+                }
             }
             focused = active;
-            let settings = with(&host, |state| state.settings.clone());
+            let mut settings = with(&host, |state| state.settings.clone());
+            crate::screen::track(now);
+            crate::screen::follow_windows(settings.apps_follow);
+            // An open notch, or one under the pointer, stays where the person uses it.
+            if !settings.follow_screen || !(ui.get_opened() || inside || active || notch.borrow().dragging) {
+                notch_screen = crate::screen::wanted(&settings);
+            }
+            settings.monitor = notch_screen;
             if let Ok(place) = native.configure(&settings) {
                 if place.preferences_changed {
                     crate::surface::apply(ui.global::<Theme>(), &settings, &with(&host, |state| crate::surface::follows(state)));
@@ -996,6 +1106,7 @@ pub fn run(
             blur(&ui);
             if let Some((current, at)) = native.pointer() {
                 native.click_through(!current);
+                pace.pointer(now, at, native.near(at, crate::pace::NEAR));
                 if current {
                     rested = at;
                 }
@@ -1004,6 +1115,15 @@ pub fn run(
                     inside = current;
                     hover = Some((now, current));
                 }
+            }
+        }
+        if pace.poll(now, ui.get_opened()) {
+            // A callback of the notch may be in the middle of using them: then the next turn does it.
+            if let Ok(mut music) = music.try_borrow_mut() {
+                music.poll(&ui);
+            }
+            if let Ok(mut controls) = controls.try_borrow_mut() {
+                controls.poll(&ui);
             }
         }
         let mut motion = motion.borrow_mut();
@@ -1020,14 +1140,14 @@ pub fn run(
         if motion.active() && !was_active {
             ui.window().request_redraw();
         }
+        let mut busy = motion.active() || native_window.is_none() || hover.is_some() || inside || focused || ui.get_opened();
         drop(motion);
         let loops = ui
             .global::<crate::NotchData>()
             .get_providers()
             .iter()
             .any(|provider| !provider.activity.is_empty())
-            || ui.global::<crate::NotchData>().get_refreshing()
-            || ui.global::<crate::NotchData>().get_desk_loading();
+            || ui.global::<crate::NotchData>().get_refreshing();
         let was_animated = animated.replace(loops && !ui.global::<Theme>().get_reduced());
         if animated.get() && !was_animated {
             ui.window().request_redraw();
@@ -1058,9 +1178,12 @@ pub fn run(
             }
             tray.refresh(&host);
             let settings = with(&host, |state| state.settings.clone());
-            if let Err(error) = shortcuts.borrow_mut().apply(&settings) {
-                eprintln!("[nubi] shortcuts: {error}");
+            // Tried again each time, as the other app may let go of the keys; said once.
+            let clash = shortcuts.borrow_mut().apply(&settings).err().unwrap_or_default();
+            if clash != keys_clash && !clash.is_empty() {
+                eprintln!("[nubi] shortcuts: {clash}");
             }
+            keys_clash = clash;
             drop(view);
         }
         // Notices are replaceable state: recover coalesced wakeups and track card visibility.
@@ -1069,15 +1192,35 @@ pub fn run(
             eprintln!("[nubi] alert overlay: {error}");
         }
         surfaces.borrow_mut().release_hidden();
+        crate::crash::tick(start.elapsed());
         if exit_after.is_some_and(|duration| start.elapsed() >= duration) {
             let _ = slint::quit_event_loop();
         }
+        busy |= notch.borrow().dragging || notch.borrow().alerting() || surfaces.borrow().alerts.busy();
+        crate::pace::go(pace.next(now, busy), || host.is_dirty());
     });
     let result = slint::run_event_loop();
     crate::backdrop::under(crate::backdrop::NOTCH, 0, None);
     _tools.borrow_mut().shutdown();
     result?;
+    crate::pace::set(None);
     timer.stop();
     drop(timer);
     Ok(())
+}
+
+#[cfg(test)]
+mod caps_tests {
+    use super::*;
+    use slint::winit_030::winit::keyboard::ModifiersState as Held;
+
+    #[test]
+    fn shortcuts_work_with_caps_lock() {
+        let small = |held, text| CapsKeys(held).small(text);
+        assert_eq!(small(Held::CONTROL, "A").as_deref(), Some("a"));
+        assert_eq!(small(Held::CONTROL, "a"), None);
+        assert_eq!(small(Held::empty(), "A"), None, "a capital that is typed stays one");
+        assert_eq!(small(Held::CONTROL | Held::ALT, "A"), None);
+        assert_eq!(small(Held::CONTROL | Held::SHIFT, "Z"), None);
+    }
 }

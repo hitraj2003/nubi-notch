@@ -30,8 +30,9 @@ fn data_dir() -> std::path::PathBuf {
     #[cfg(not(test))]
     nubi_core::settings::data_dir()
 }
-const TOOL_NAMES: [&str; 10] = [
+const TOOL_NAMES: [&str; 11] = [
     "Clipboard", "Calculator", "Timer", "Keep awake", "Auto-lock", "Note", "Colors", "System", "Shelf", "Converter",
+    "Daily summary",
 ];
 /// The tool that was open when Nubi last ran.
 fn saved_tool(folder: &std::path::Path) -> i32 {
@@ -104,6 +105,13 @@ impl Tools {
         });
         ui.global::<ToolsData>()
             .set_note_text(note.text.as_str().into());
+        let owner = host.clone();
+        ui.global::<ToolsData>().on_open_daily(move || {
+            if let Err(error) = owner.post(crate::host::UiEvent::Activate(crate::singleton::Action::Daily)) {
+                eprintln!("[nubi] daily summary: {error}");
+            }
+        });
+        crate::daily::bind_notch(ui);
         let last_tool = saved_tool(&data_dir());
         ui.global::<ToolsData>().set_selected(last_tool);
         let this = Rc::new(RefCell::new(Self {
@@ -145,8 +153,11 @@ impl Tools {
                     .as_ref()
                     .map(|l| l.updates.try_iter().collect())
                     .unwrap_or_default();
-                for payload in incoming {
-                    this.history.push(payload);
+                for update in incoming {
+                    match update {
+                        clipboard::Update::Copied(payload) => this.history.push(payload),
+                        clipboard::Update::Slept => this.history.clear(),
+                    }
                     this.clipboard_dirty = true;
                 }
                 if shows_clipboard(&ui.global::<ToolsData>()) {
@@ -237,7 +248,7 @@ impl Tools {
         ui.global::<ToolsData>().on_clipboard_clear(move || {
             if let Some(ui) = weak.upgrade() {
                 let mut this = owner.borrow_mut();
-                this.history.entries.retain(|e| e.pinned);
+                this.history.clear();
                 this.draw_clipboard(&ui);
             }
         });

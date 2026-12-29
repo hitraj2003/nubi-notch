@@ -78,6 +78,8 @@ export component PanelPress inherits Rectangle {
     callback key(KeyEvent) -> EventResult;
     key(event) => { return reject; }
     public function take-focus() { keys.focus(); }
+    // Focus handed on by the app keeps the ring of the control it came from.
+    public function take-focus-as(ring: bool) { keys.focus(); root.by-key = ring; }
     private property <bool> by-key;
     background: touch.pressed && root.enabled ? root.down : root.hovered ? root.over : root.rest;
     animate background { duration: Theme.reduced ? 0ms : 180ms; easing: ease-out; }

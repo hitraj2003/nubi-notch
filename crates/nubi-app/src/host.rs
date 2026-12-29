@@ -1,7 +1,7 @@
 //! Native adapter. Core state owns decisions; UI snapshots are coalesced.
 use crate::singleton::Action;
 use nubi_core::host::{with, Host, Shared};
-use nubi_core::protocol::{BrowserMsg, BrowserReply, HookMsg, Reply};
+use nubi_core::protocol::{HookMsg, Reply};
 use nubi_core::state::{now_ms, Alert, Inner, Missed};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -18,6 +18,8 @@ pub enum UiEvent {
     OverlayAlert(Alert),
     /// Shows a session in the notch, by key.
     OpenSession(String),
+    /// Shows today's work in the notch, under Tools.
+    ShowDay,
     Update,
 }
 
@@ -27,14 +29,13 @@ pub struct NativeHost {
     sender: SyncSender<UiEvent>,
     dirty: Arc<AtomicBool>,
     pub updates: Arc<Mutex<crate::updater::Inner>>,
-    pub desktime: Arc<Mutex<nubi_core::desktime::Cache>>,
+    /// Gmail, Slack and the to-do list.
+    pub today: crate::today::Today,
 }
 
 impl NativeHost {
     pub fn new() -> (Self, Receiver<UiEvent>) {
-        let (host, events) = Self::from_settings(nubi_core::settings::load());
-        *host.desktime.lock().unwrap() = nubi_core::desktime::Cache::load();
-        (host, events)
+        Self::from_settings(nubi_core::settings::load())
     }
 
     pub fn from_settings(settings: nubi_core::settings::Settings) -> (Self, Receiver<UiEvent>) {
@@ -47,7 +48,7 @@ impl NativeHost {
                 sender,
                 dirty: Arc::new(AtomicBool::new(true)),
                 updates: Arc::default(),
-                desktime: Arc::default(),
+                today: Default::default(),
             },
             receiver,
         )
@@ -57,10 +58,15 @@ impl NativeHost {
         self.sender.try_send(event).map_err(|error| match error {
             TrySendError::Full(_) => "UI event queue is full",
             TrySendError::Disconnected(_) => "UI event loop stopped",
-        })
+        })?;
+        crate::pace::wake();
+        Ok(())
     }
     pub fn take_dirty(&self) -> bool {
         self.dirty.swap(false, Ordering::AcqRel)
+    }
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
     }
     pub fn toggle_dnd(&self) {
         with(self, |state| state.dnd_manual = !state.dnd_manual);
@@ -68,7 +74,6 @@ impl NativeHost {
     }
 
     pub fn save_settings(&self, settings: nubi_core::settings::Settings) -> Result<(), String> {
-        nubi_core::desktime::validate_settings(&settings)?;
         nubi_core::settings::save(&settings)?;
         with(self, |state| state.settings = settings);
         nubi_core::poller::kick(self);
@@ -111,6 +116,15 @@ impl NativeHost {
     }
 }
 
+/// Writes the note for the daily summary, away from the pipe and the state lock.
+fn remember(entry: nubi_core::activity::Entry) {
+    static WRITING: Mutex<()> = Mutex::new(());
+    std::thread::spawn(move || {
+        let _one = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        nubi_core::activity::note(&nubi_core::settings::data_dir(), &entry);
+    });
+}
+
 pub(crate) fn alert_source(provider: &str) -> &'static str {
     match provider {
         "codex" => "Codex",
@@ -149,6 +163,7 @@ impl Host for NativeHost {
     }
     fn emit_state(&self) {
         self.dirty.store(true, Ordering::Release);
+        crate::pace::wake();
     }
 
     fn on_hook(&self, message: &HookMsg) -> bool {
@@ -158,6 +173,7 @@ impl Host for NativeHost {
                 if !windows.is_empty() {
                     with(self, |state| {
                         state.claude_live_ms = now_ms();
+                        let windows = state.pace.current("claude", windows, now_ms());
                         state.pace.note("claude", &windows, now_ms());
                         state.usage.insert(
                             "claude".into(),
@@ -183,12 +199,21 @@ impl Host for NativeHost {
             message,
             nubi_core::winutil::pids_focused(message.window, &message.pids),
         );
-        let (alert, wanted) = with(self, |state| {
+        let (alert, wanted, note) = with(self, |state| {
             let alert = state.on_event(message);
             let wanted = state.settings.wants(&message.provider)
                 && (state.settings.warn_stuck || alert.as_ref().is_none_or(|alert| alert.kind != "stuck"));
-            (alert, wanted)
+            let note = (matches!(message.event.as_str(), "Stop" | "StopFailure")
+                && state.settings.remember_day
+                && state.settings.wants(&message.provider))
+            .then(|| state.sessions.get(&format!("{}:{}", message.provider, message.session_id)))
+            .flatten()
+            .and_then(nubi_core::activity::of_turn);
+            (alert, wanted, note)
         });
+        if let Some(note) = note {
+            remember(note);
+        }
         let key = format!("{}:{}", message.provider, message.session_id);
         with(self, |state| state.take_tasks(&key));
         if let (Some(alert), true) = (alert, wanted) {
@@ -200,17 +225,6 @@ impl Host for NativeHost {
         }
         self.emit_state();
         terminal
-    }
-
-    fn on_browser(&self, message: BrowserMsg) -> BrowserReply {
-        if let Err(error) = nubi_core::protocol::validate_browser_msg(&message) {
-            return BrowserReply::result(Err(error));
-        }
-        // Stage 7 owns the on-demand WebView2 profile and cookie import. Never acknowledge
-        // a session that this build cannot apply, or persist cookie values elsewhere.
-        BrowserReply::result(Err(
-            "DeskTime integration is unavailable in this native build.".into(),
-        ))
     }
 
     fn add_pending(&self, message: &HookMsg, reply: oneshot::Sender<Reply>, ttl_ms: u64) -> u64 {
