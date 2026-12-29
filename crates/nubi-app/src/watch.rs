@@ -209,7 +209,9 @@ impl Watch {
         data.set_asking(!asking.is_empty());
         self.asking = asking;
         // Neither what someone reads or writes in, nor a request with the keyboard in it, may move.
-        if data.get_listing() || !self.opened.is_empty() || held {
+        let typing = data.get_typing();
+        let writes = !self.drafts.is_empty() || rows.iter().any(|row| row.can_send && row.key == typing);
+        if data.get_listing() || !self.opened.is_empty() || writes || held {
             // Nothing moves under the pointer; new ones go to the end.
             let before: Vec<_> = self.rows.iter().map(|row| row.key).collect();
             rows.sort_by_key(|row| before.iter().position(|key| *key == row.key).unwrap_or(usize::MAX));
@@ -224,7 +226,7 @@ impl Watch {
         models::sync_requests(&self.requests, strangers);
     }
 
-    /// A message box is open: the window must not be thrown away.
+    /// Words that were not sent yet: the window must not be thrown away.
     pub fn writing(&self) -> bool {
         !self.drafts.is_empty()
     }

@@ -1,5 +1,5 @@
 // The Agents window: an eye on every working terminal. Its last steps, what it is doing now, and what it did when it is done.
-// A click on a row opens the whole story and the message box.
+// Each row has the message box and the way to its terminal. A click on a row opens the whole story.
 // Small enough to stay beside the terminals. Not a chat: a message goes to the terminal, the talk stays there.
 // Rules: docs/design-language.md. Plan: docs/plans/2026-12-24-sessions-usage-controls.md.
 import { Theme } from "theme.slint";
@@ -42,6 +42,8 @@ export global WatchData {
     in-out property <bool> on-top;
     // The box that was just opened takes the keyboard.
     in-out property <string> fresh;
+    // The agent whose box has the keyboard. The order must not change while someone writes.
+    in-out property <string> typing;
     callback keep-on-top(bool);
     callback open-settings();
     callback write(string, bool);
@@ -49,7 +51,7 @@ export global WatchData {
     pure callback draft(string) -> string;
 }
 
-// Words for the terminal. Stays while its row is open, also after sending.
+// Words for the terminal. Stays after sending.
 component MessageBox inherits Rectangle {
     in property <WatchRow> agent;
     in-out property <bool> typing;
@@ -65,6 +67,9 @@ component MessageBox inherits Rectangle {
     }
     init => { root.load(); }
     changed key => { root.error = ""; root.sent = ""; root.load(); }
+    // The row was opened while its box was already there.
+    private property <bool> called: WatchData.fresh == root.key;
+    changed called => { if root.called { WatchData.fresh = ""; reply.focus(); } }
     height: field.height + (note.text == "" ? 0px : 22px);
     field := Rectangle { x: 0px; y: 0px; width: parent.width; height: max(40px, min(measure.preferred-height, one.preferred-height * 5) + 22px); border-radius: 20px; background: Paint.raised;
         border-width: reply.has-focus && Kit.keys ? 2 * Theme.pixel : Theme.high-contrast ? Theme.pixel : 0px; border-color: reply.has-focus && Kit.keys ? Theme.info : Theme.ink;
@@ -77,7 +82,7 @@ component MessageBox inherits Rectangle {
                 return reject;
             }
             Text { x: 16px; y: 11px; width: parent.width - 64px; overflow: elide; visible: reply.text == "" && reply.preedit-text == ""; color: Paint.ink-2; font-size: Theme.body-size;
-                text: root.agent.free ? "What should it do next?" : "Add a task for when it is done"; }
+                text: self.width < 170px ? "Add a task" : root.agent.free ? "What should it do next?" : "Add a task for when it is done"; }
             scroll := Flickable { x: 16px; y: 11px; width: parent.width - 64px; height: parent.height - 22px; content-width: self.width; content-height: max(self.height, measure.preferred-height);
                 reply := TextInput { width: scroll.width; height: max(scroll.height, measure.preferred-height); single-line: false; wrap: char-wrap; color: Theme.ink; font-size: Theme.body-size; vertical-alignment: top;
                     accessible-label: "Message to " + root.agent.name;
@@ -85,7 +90,8 @@ component MessageBox inherits Rectangle {
                         if at.y < -scroll.content-y { scroll.content-y = -at.y; }
                         else if at.y + one.preferred-height > -scroll.content-y + scroll.height { scroll.content-y = min(0px, scroll.height - at.y - one.preferred-height); }
                     }
-                    changed has-focus => { root.typing = self.has-focus; }
+                    changed has-focus => { root.typing = self.has-focus;
+                        if self.has-focus { WatchData.typing = root.key; } else if WatchData.typing == root.key { WatchData.typing = ""; } }
                     edited => { root.sent = ""; WatchData.edited(root.key, self.text); }
                 }
             }
@@ -99,7 +105,7 @@ component MessageBox inherits Rectangle {
 component Terminal inherits Rectangle {
     in property <WatchRow> agent;
     private property <bool> asking: root.agent.state == "Needs you";
-    private property <bool> boxed: root.agent.open && root.agent.can-send && (!root.asking || root.typing); // Never away from someone typing.
+    private property <bool> boxed: root.agent.can-send && (!root.asking || root.typing); // Never away from someone typing.
     private property <bool> typing;
     height: body.preferred-height + 26px;
     private property <bool> stuck: root.agent.state == "May be stuck";
@@ -140,12 +146,15 @@ component Terminal inherits Rectangle {
         }
         if root.agent.open && root.agent.facts + root.agent.more != "" : Text { text: root.agent.facts + (root.agent.facts != "" && root.agent.more != "" ? ", " : "") + root.agent.more; color: Paint.ink-2; font-size: 12px; overflow: elide; }
         if root.boxed : Rectangle { height: 2px; }
-        if root.boxed : MessageBox { agent: root.agent; typing <=> root.typing; }
-        if root.agent.open && !root.agent.can-send && !root.asking : Text { text: "Nubi cannot type into this terminal"; color: Paint.ink-2; font-size: 12px; overflow: elide; }
-        // A request has this button already.
-        if root.agent.requests.length == 0 && (root.agent.open || root.asking) : Rectangle { height: 34px;
-            NotchButton { x: 0px; y: 2px; text: "Open terminal"; primary: root.asking; clicked => { NotchData.terminal(root.agent.key); } }
+        // One line for both, so that a closed row stays short. A request has the button already.
+        if root.boxed || root.agent.requests.length == 0 : HorizontalLayout { spacing: 8px;
+            if root.boxed : MessageBox { horizontal-stretch: 1; agent: root.agent; typing <=> root.typing; }
+            if root.agent.requests.length == 0 : Rectangle { width: go.width; min-height: root.boxed ? 40px : 34px; horizontal-stretch: 0;
+                go := NotchButton { x: 0px; y: root.boxed ? (40px - self.height) / 2 : 2px; text: "Open terminal"; primary: root.asking; clicked => { NotchData.terminal(root.agent.key); } }
+            }
+            if !root.boxed : Rectangle { horizontal-stretch: 1; }
         }
+        if root.agent.open && !root.agent.can-send && !root.asking : Text { text: "Nubi cannot type into this terminal"; color: Paint.ink-2; font-size: 12px; overflow: elide; }
     }
 }
 

@@ -54,6 +54,10 @@ fn every_terminal_reports_in_one_window() {
     let ask = event("api", "PermissionRequest", Some("Bash"), Some(json!({ "command": "git push origin main" })));
     with(&host, |state| { state.on_event(&ask); state.add_pending(&ask, tx, 100_000) });
 
+    with(&host, |state| for key in ["claude:shop", "claude:site", "codex:docs"] {
+        state.sessions.get_mut(key).unwrap().action_target = Some(nubi_core::session_actions::Target { pid: 1, born: 1, provider: "claude".into() });
+    });
+
     let ui = AgentsWindow::new().unwrap();
     let watch = Watch::connect(&ui, host.clone(), notch.clone(), notch_ui.as_weak());
     let show = || {
@@ -161,10 +165,7 @@ fn every_terminal_reports_in_one_window() {
     show();
     assert!(!data.get_asking() && data.get_lit());
 
-    // A click on a row opens it, with its whole story and a box for a message. It stays until it is closed.
-    with(&host, |state| for key in ["claude:shop", "claude:site"] {
-        state.sessions.get_mut(key).unwrap().action_target = Some(nubi_core::session_actions::Target { pid: 1, born: 1, provider: "claude".into() });
-    });
+    // A click on a row opens it, with its whole story. It stays until it is closed.
     // Tall enough for every row, so Tab reaches all of them.
     window.set_size(slint::PhysicalSize::new(460, 1400));
     show();
@@ -174,6 +175,20 @@ fn every_terminal_reports_in_one_window() {
         click(&ui, slint::LogicalPosition::new(at.x + 30., at.y + 20.));
         show();
     };
+    // A closed row has the box and the way to its terminal.
+    assert!(data.get_rows().iter().all(|row| !row.open));
+    let count = |label: &str| controls(&ui).iter().filter(|control| control.label == label).count();
+    assert_eq!(count("Open terminal"), names().len());
+    assert_eq!((count("Message to shop"), count("Message to site"), count("Message to notes")), (1, 1, 0));
+    // Its order holds while the keyboard is in a box, before the first letter too.
+    tab_to(&ui, "Message to site");
+    assert_eq!(data.get_typing(), "claude:site");
+    let before = names();
+    send(event("early", "UserPromptSubmit", None, None));
+    show();
+    assert_eq!((names()[..before.len()].to_vec(), focused_label(&ui)), (before, "Message to site".into()));
+    with(&host, |state| { state.sessions.remove("claude:early"); });
+    show();
     assert!(!row("claude:shop").open);
     turn("Open the story of shop");
     assert!(row("claude:shop").open);
