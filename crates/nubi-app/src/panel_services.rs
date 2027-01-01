@@ -65,6 +65,7 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
                 services.runtime.spawn(async move{let result=crate::updater::check_update(host).await;let _=weak.upgrade_in_event_loop(move|panel|{panel.global::<PanelData>().set_busy(false);panel.set_status(result.unwrap_or_else(|e|e).into());});});Ok(())
             },
             "release-notes"=>nubi_core::report::open_release_link(format!("https://github.com/hitraj2003/nubi-notch/releases/tag/v{}",env!("CARGO_PKG_VERSION"))),
+            "phone-app"=>nubi_core::report::open_phone_app(&key),
             "release-link"=>nubi_core::report::open_release_link(key.to_string()),
             "releases"=>{
                 if data.get_release_loading(){return;}data.set_release_loading(true);

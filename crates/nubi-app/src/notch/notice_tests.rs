@@ -86,6 +86,8 @@ fn hangs(edge: &str) {
         assert!(with(&stage.host, |state| state.notices.is_empty()));
         assert!(matches!(events.try_recv(), Ok(UiEvent::Activate(Action::Crash))));
 
+        // A click on the next question counts only 400 ms after the last one, so a double click does not answer it.
+        std::thread::sleep(std::time::Duration::from_millis(450));
         notice::ask(&stage.host, Notice { id: "daily".into(), title: "Your day is ready to look at".into(), yes: "Look".into(), no: "Not today".into() });
         stage.layout(false);
         stage.save(&format!("notice-daily-{edge}-{theme}"));

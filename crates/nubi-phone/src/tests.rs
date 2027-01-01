@@ -171,7 +171,16 @@ async fn the_port_stays_and_a_taken_one_does_not_stop_nubi() {
     assert_eq!(port(&again), usual);
     again.close().await;
     drop(again);
-    let _other = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, usual)).unwrap();
+    // Windows can take a moment to give the port back.
+    let mut other = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, usual));
+    for _ in 0..50 {
+        if other.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        other = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, usual));
+    }
+    let _other = other.unwrap();
     let desk = Desk::default();
     let saved = desk.saved.clone();
     let moved = Server::start(keep, desk, false).await.unwrap();

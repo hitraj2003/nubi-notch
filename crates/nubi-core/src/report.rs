@@ -288,6 +288,16 @@ pub async fn list_releases(app: impl Host) -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The page with the phone app, in the browser. The iPhone app has no download yet: its page says how to build it.
+pub fn open_phone_app(which: &str) -> Result<(), String> {
+    let url = match which {
+        "android" => "https://github.com/hitraj2003/nubi-android/releases/latest",
+        "ios" => "https://github.com/hitraj2003/nubi-ios",
+        _ => return Err("no such phone app".into()),
+    };
+    Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Open a release page or installer link in the browser. Only this repo's GitHub links.
 pub fn open_release_link(url: String) -> Result<(), String> {
     if !url.starts_with(&format!("https://github.com/{REPO}/releases/")) {

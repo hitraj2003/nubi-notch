@@ -15,6 +15,8 @@ without leaving the window you are in.
 [![MIT license](https://img.shields.io/badge/license-MIT-34c759)](LICENSE)
 
 [**Download for Windows**](https://github.com/hitraj2003/nubi-notch/releases/latest) ·
+[**Android**](https://github.com/hitraj2003/nubi-android/releases/latest) ·
+[**iPhone**](https://github.com/hitraj2003/nubi-ios) ·
 [What it does](#what-it-does) ·
 [What may come next](#what-may-come-next) ·
 [Questions](#questions) ·
@@ -80,6 +82,16 @@ shelf, keep awake, auto-lock and a system monitor.
 
 <img src=".github/assets/tools.webp" width="720" alt="Calculator in the Tools tab of the Nubi notch">
 
+### On your phone
+
+See your agents, answer them and check your limits from your phone, over an encrypted line to your
+PC. This is an early version.
+
+- **Android**: download the app from its [latest release](https://github.com/hitraj2003/nubi-android/releases/latest).
+- **iPhone**: not in the App Store yet. The [project page](https://github.com/hitraj2003/nubi-ios) says how to build it yourself.
+
+Then open Nubi's settings on the PC, go to **Connections**, turn on **Phone** and press **Show the code**.
+
 ### Make it yours
 
 Put the notch on any edge of any monitor, or let it follow the screen you are using. Pick a light
@@ -112,9 +124,9 @@ You can change all three in Settings, and add one there that opens the notch wit
 
 These are ideas we are working towards. They have no dates, and some may change or be dropped.
 
-**For your agents**
+**For your phone**
 
-- **Nubi on your phone**: see your agents, reply, pick answers and check usage from iPhone or Android.
+- **Nubi for iPhone in the App Store**: today you have to build it yourself.
 
 **For the notch**
 

@@ -157,7 +157,10 @@ component PhonePage inherits VerticalLayout {
     if PanelData.phone-state == "on" : GroupName { text: "Phones"; }
     if PanelData.phone-state == "on" : PanelGroup {
         for phone[i] in PanelData.phones : PairedRow { first: i == 0; text: phone.name; phone: phone.id; used: phone.detail; asking <=> root.asking; }
-        ListRow { first: PanelData.phones.length == 0; text: "Add a phone"; detail: "With a code that the Nubi app on it scans";
+        ListRow { first: PanelData.phones.length == 0; text: "Get the app"; detail: "Nubi for your phone, on GitHub";
+            PanelButton { text: "Android"; label: "Get Nubi for Android"; clicked => { PanelData.action("phone-app", "android"); } }
+            PanelButton { text: "iPhone"; label: "Get Nubi for iPhone"; clicked => { PanelData.action("phone-app", "ios"); } } }
+        ListRow { text: "Add a phone"; detail: "With a code that the Nubi app on it scans";
             PanelButton { text: "Show the code"; enabled: !root.coding; clicked => { PanelData.action("phone-code", ""); PanelData.settings-y = 0px; } } }
     }
     if PanelData.phone-state != "off" : GroupName { text: "What your phone may do"; }
