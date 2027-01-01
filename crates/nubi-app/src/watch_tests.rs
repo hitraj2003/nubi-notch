@@ -154,6 +154,8 @@ fn every_terminal_reports_in_one_window() {
     assert!(data.get_lit(), "steady with animations off");
     with(&host, |state| state.settings.reduce_motion = false);
     show();
+    // Windows itself may have animations off, as on GitHub's machines.
+    ui.global::<crate::Theme>().set_reduced(false);
     let mut seen = [false; 2];
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(50));
