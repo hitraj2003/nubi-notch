@@ -32,7 +32,7 @@ type Counters = BTreeMap<u64, (u64, u64)>;
 fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
-fn cpu_sample() -> Result<(u64, u64), String> {
+pub fn cpu_sample() -> Result<(u64, u64), String> {
     let (mut idle, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -42,19 +42,32 @@ fn cpu_sample() -> Result<(u64, u64), String> {
         .map_err(|e| e.to_string())?;
     Ok((ticks(idle), ticks(kernel) + ticks(user)))
 }
-fn cpu_percent(old: (u64, u64), new: (u64, u64)) -> Option<f64> {
+pub fn cpu_percent(old: (u64, u64), new: (u64, u64)) -> Option<f64> {
     let total = new.1.checked_sub(old.1)?;
     let idle = new.0.checked_sub(old.0)?;
     (total > 0).then(|| 100. * (1. - idle as f64 / total as f64).clamp(0., 1.))
 }
-fn memory() -> Result<Reading, String> {
+/// In use and all, in bytes, and the share in use as Windows counts it.
+pub fn memory_bytes() -> Result<(u64, u64, u32), String> {
     let mut state = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
     unsafe { GlobalMemoryStatusEx(&mut state) }.map_err(|e| e.to_string())?;
-    let used = share((state.ullTotalPhys - state.ullAvailPhys) as f64, state.ullTotalPhys as f64);
-    Ok(Reading { note: used.clone(), ..reading("Memory", used, Some(f64::from(state.dwMemoryLoad))) })
+    Ok((state.ullTotalPhys - state.ullAvailPhys, state.ullTotalPhys, state.dwMemoryLoad))
+}
+fn memory() -> Result<Reading, String> {
+    let (used, all, load) = memory_bytes()?;
+    let used = share(used as f64, all as f64);
+    Ok(Reading { note: used.clone(), ..reading("Memory", used, Some(f64::from(load))) })
+}
+/// Free and all, in bytes, of the drive with Windows on it.
+pub fn system_drive() -> Option<(u64, u64)> {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let path: Vec<u16> = format!("{drive}\\").encode_utf16().chain(Some(0)).collect();
+    let (mut free, mut all) = (0, 0);
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free), Some(&mut all), None) }.ok()?;
+    Some((free, all))
 }
 fn network() -> Result<Counters, String> {
     unsafe {

@@ -495,7 +495,7 @@ impl Panel {
         }
     }
     fn live(&mut self, panel: &ParityPanel, host: &NativeHost) {
-        host.today.show_panel(panel);
+        host.phone.show_panel(panel, host);
         let data = panel.global::<PanelData>();
         let clock_24 = data.get_clock_24();
         with(host, |state| {
@@ -579,10 +579,9 @@ impl Panel {
             );
             crate::notch::models::sync(
                 &self.providers,
-                ["claude", "codex"]
-                    .into_iter()
-                    .filter(|p| state.settings.wants(p))
-                    .map(|p| provider(state, p, clock_24))
+                state.usage_keys()
+                    .iter()
+                    .map(|key| provider(state, key, clock_24))
                     .collect(),
             );
             let oldest = state
@@ -835,7 +834,7 @@ fn provider(state: &nubi_core::state::Inner, name: &str, clock_24: bool) -> Notc
         // windows keep their last update time even if a subsequent read fails.
         row.message = String::new().into();
         if usage.windows.is_empty() {
-            let who = if name == "claude" { "Claude" } else { "Codex" };
+            let who = nubi_core::accounts::title(name);
             row.status = match usage.status.as_str() {
                 "loading" => "Loading…".into(),
                 "needs_auth" => format!("Sign in to {who} again to see this"),

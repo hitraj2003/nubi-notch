@@ -1,0 +1,16 @@
+[package]
+name = "nubi-phone"
+version = "0.1.9"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+iroh = "1.7.0"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }

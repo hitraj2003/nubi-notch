@@ -1,6 +1,12 @@
 //! Nubi's domain services and Windows integrations, independent of a UI runtime.
 #[cfg(feature = "services")]
+pub mod accounts;
+#[cfg(feature = "services")]
 pub mod hook_client;
+#[cfg(feature = "services")]
+pub mod chat;
+#[cfg(feature = "services")]
+pub mod folders;
 #[cfg(feature = "services")]
 pub mod daily;
 #[cfg(feature = "services")]
@@ -16,7 +22,7 @@ pub mod forecast;
 #[cfg(feature = "services")]
 pub mod host;
 #[cfg(feature = "services")]
-pub mod inbox;
+pub mod keys;
 pub mod isolation;
 #[cfg(feature = "services")]
 pub mod pipe;

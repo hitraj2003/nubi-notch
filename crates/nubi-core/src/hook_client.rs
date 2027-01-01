@@ -27,6 +27,9 @@ pub fn run(provider: &str) -> i32 {
         return 0;
     };
     msg.window = crate::winutil::console_window();
+    if provider == "claude" {
+        msg.account = crate::accounts::here();
+    }
     let question = is_question(provider, &msg.event, msg.tool_name.as_deref());
     let tool_input = raw.get("tool_input").cloned().unwrap_or_default();
     let wants = msg.wants_reply;
@@ -111,6 +114,7 @@ pub fn statusline() -> i32 {
                     .unwrap_or_default()
                     .into(),
                 tool_input: Some(rl.clone()),
+                account: crate::accounts::here(),
                 ..Default::default()
             };
             // Never hold up the status line: give the GUI 300 ms at most.

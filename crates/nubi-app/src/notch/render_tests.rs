@@ -70,7 +70,7 @@ fn stage(window: &Rc<MinimalSoftwareWindow>, edge: &str, theme: &str, mode: &str
         for (provider, five, week) in [("claude", 42.4, 68.), ("codex", 7., 91.)] {
             let at = |minutes: i64| Some((stamp / 1000) as i64 + minutes * 60);
             state.usage.insert(provider.into(), Usage {
-                provider: provider.into(), status: "ok".into(), fetched_ms: Some(stamp), message: None,
+                provider: provider.into(), account: String::new(), status: "ok".into(), fetched_ms: Some(stamp), message: None,
                 windows: vec![
                     Window { id: "5h".into(), label: "5h".into(), used_percent: five, resets_at: at(134) },
                     Window { id: "7d".into(), label: "7d".into(), used_percent: week, resets_at: at(4400) },
@@ -198,6 +198,17 @@ fn agent_surfaces(edge: &str) {
             assert_eq!(stage.layout(true).0, 3);
             stage.save(&name(state));
         }
+        with(&stage.host, |state| {
+            let mut second = state.usage["claude"].clone();
+            second.account = ".claude-account2".into();
+            second.windows[0].used_percent = 71.;
+            state.usage.insert("claude:.claude-account2".into(), second);
+        });
+        stage.layout(true);
+        stage.save(&name("usage-accounts"));
+        stage.layout(false);
+        stage.save(&name("closed-accounts"));
+        with(&stage.host, |state| state.usage.remove("claude:.claude-account2"));
         stage.ui.set_tab(1);
         with(&stage.host, |state| state.sessions.get_mut("claude:nubi").unwrap().action_error = Some("Nubi cannot find this agent's process. Open its terminal and close it there.".into()));
         stage.layout(true);
@@ -1040,56 +1051,3 @@ fn every_surface_renders_left_light() { surfaces("left", "light"); }
 #[test]
 fn every_surface_renders_bottom() { surfaces("bottom", "dark"); }
 
-/// The Today tab on two edges and both looks: it hugs its rows, and its buttons do what they say.
-fn today_renders(edge: &str, theme: &str) {
-    use nubi_core::inbox::oauth::Service;
-    let window = crate::ui_test::window(720, 700);
-    let stage = stage(&window, edge, theme, "full");
-    let data = std::env::temp_dir().join(format!("nubi-today-{edge}-{theme}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&data);
-    stage.host.today.set_env(crate::today::Env { data: data.clone(), open: |url| url == "https://zoom.us/j/1", ..Default::default() });
-    stage.host.today.bind(&stage.ui, &stage.host);
-    stage.layout(true);
-    let labels = || crate::ui_test::controls(&stage.ui).into_iter().map(|control| control.label).collect::<Vec<_>>();
-    assert!(!labels().contains(&"Today".to_string()), "nothing connected: no tab");
-    let (mail, chat) = crate::today::tests::example(now_ms() as i64);
-    stage.host.today.pretend(Service::Gmail, mail);
-    stage.host.today.pretend(Service::Slack, chat);
-    stage.layout(true);
-    stage.press("Today");
-    stage.layout(true);
-    let empty = stage.ui.get_today_content_height();
-    stage.save(&format!("{edge}-{theme}-today"));
-    stage.press("Add to your list: can you look at the pull request?");
-    stage.layout(true);
-    assert!(stage.ui.get_today_content_height() > empty, "the list grows by its row");
-    assert!(labels().contains(&"Done: Ravi: can you look at the pull request?".to_string()));
-    stage.save(&format!("{edge}-{theme}-today-list"));
-    stage.press("Done: Ravi: can you look at the pull request?");
-    stage.layout(true);
-    assert_eq!(stage.ui.get_today_content_height(), empty, "a done row takes no space");
-    let entry = crate::ui_test::controls(&stage.ui).into_iter().find(|control| control.label == "Add to your list").unwrap();
-    click(&stage.ui, entry.middle());
-    for letter in ["h", "i"] { crate::ui_test::key(&stage.ui, letter); }
-    crate::ui_test::key(&stage.ui, slint::platform::Key::Return);
-    stage.layout(true);
-    assert!(labels().contains(&"Done: hi".to_string()));
-    let answer = labels().into_iter().find(|label| label.starts_with("Answer Ann Lee")).expect("a mail can be answered");
-    stage.press(&answer);
-    stage.layout(true);
-    for letter in ["Y", "e", "s"] { crate::ui_test::key(&stage.ui, letter); }
-    stage.layout(true);
-    let page = stage.ui.global::<crate::TodayData>();
-    assert_eq!((page.get_mail_body().as_str(), page.get_mail_to().as_str()), ("Yes", "ann@acme.com"), "the words go straight into the answer");
-    stage.save(&format!("{edge}-{theme}-today-mail"));
-    stage.press("Back");
-    stage.layout(true);
-    assert!(labels().contains(&"Go on writing".to_string()), "what was written stays");
-    let _ = std::fs::remove_dir_all(data);
-}
-#[test]
-fn today_renders_top() { today_renders("top", "dark"); }
-#[test]
-fn today_renders_top_light() { today_renders("top", "light"); }
-#[test]
-fn today_renders_right() { today_renders("right", "dark"); }

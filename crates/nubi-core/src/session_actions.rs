@@ -7,6 +7,8 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+/// After the arguments of `--type-session`: press Esc and nothing else.
+const ESCAPE: &str = "escape";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
@@ -191,10 +193,15 @@ impl Target {
     /// Types into the agent's own console and presses Enter. A helper process does it: attaching to a
     /// console is per process, and Nubi may have one of its own.
     pub fn type_text(&self, text: &str) -> Result<(), String> {
-        self.type_with(&std::env::current_exe().map_err(|e| e.to_string())?, text)
+        self.type_with(&std::env::current_exe().map_err(|e| e.to_string())?, text, None)
     }
 
-    fn type_with(&self, helper: &std::path::Path, text: &str) -> Result<(), String> {
+    /// Presses Esc in the agent's own console and types nothing. That interrupts what it does and leaves it open.
+    pub fn interrupt(&self) -> Result<(), String> {
+        self.type_with(&std::env::current_exe().map_err(|e| e.to_string())?, "", Some(ESCAPE))
+    }
+
+    fn type_with(&self, helper: &std::path::Path, text: &str, mode: Option<&str>) -> Result<(), String> {
         use std::io::Write;
         let _process = self.verify()?;
         let mut child = Command::new(helper)
@@ -204,6 +211,7 @@ impl Target {
                 &self.born.to_string(),
                 &self.provider,
             ])
+            .args(mode)
             .creation_flags(CREATE_NO_WINDOW)
             // Not an argument: other programs can read those.
             .stdin(Stdio::piped())
@@ -290,9 +298,10 @@ pub fn type_helper(args: &[String]) -> Result<(), String> {
         AttachConsole, FreeConsole, GetConsoleProcessList, WriteConsoleInputW,
     };
     let target = target_from(args)?;
+    let escape = args.get(5).is_some_and(|mode| mode == ESCAPE);
     let mut text = String::new();
     std::io::stdin().take(64 * 1024).read_to_string(&mut text).map_err(|e| e.to_string())?;
-    if text.trim().is_empty() {
+    if !escape && text.trim().is_empty() {
         return Err("Nothing to type".into());
     }
     let _process = target.verify()?;
@@ -333,6 +342,9 @@ pub fn type_helper(args: &[String]) -> Result<(), String> {
         };
         if ok == 0 || written != records.len() as u32 { Err("Console input failed".to_string()) } else { Ok(()) }
     };
+    if escape {
+        return send("\u{1b}");
+    }
     send(&typed(&text))?;
     // Agents take a fast burst for a paste, and Enter inside a paste is a line break. Enter comes later.
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -363,6 +375,7 @@ fn key_records(text: &str) -> Vec<windows_sys::Win32::System::Console::INPUT_REC
                         // Ctrl+J is a line break in both agents.
                         wVirtualKeyCode: match c {
                             13 => 13,
+                            27 => 27,
                             10 => u16::from(b'J'),
                             _ => 0,
                         },
@@ -430,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess fixture, launched only by a_reply_reaches_the_agents_own_console"]
+    #[ignore = "subprocess fixture, launched only by typed_into_a_console"]
     fn type_fixture() {
         if let Ok(target) = std::env::var("NUBI_TEST_TYPE_FIXTURE") {
             let args: Vec<String> = target.split(' ').map(Into::into).collect();
@@ -440,7 +453,7 @@ mod tests {
 
     /// Reads its console the way the agents do: raw, as a stream of characters.
     #[test]
-    #[ignore = "subprocess fixture, launched only by a_reply_reaches_the_agents_own_console"]
+    #[ignore = "subprocess fixture, launched only by typed_into_a_console"]
     fn console_fixture() {
         use windows_sys::Win32::System::Console::{ReadConsoleW, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_INPUT};
         use std::os::windows::io::AsRawHandle;
@@ -450,7 +463,7 @@ mod tests {
         assert_ne!(unsafe { SetConsoleMode(handle, ENABLE_VIRTUAL_TERMINAL_INPUT) }, 0);
         std::fs::write(&out, "ready").unwrap();
         let mut reads: Vec<String> = vec![];
-        while !reads.iter().any(|read| read.contains('\r')) {
+        while !reads.iter().any(|read| read.contains(['\r', '\u{1b}'])) {
             let mut buffer = [0u16; 512];
             let mut count = 0;
             unsafe { ReadConsoleW(handle, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut count, std::ptr::null()) };
@@ -461,7 +474,18 @@ mod tests {
 
     #[test]
     fn a_reply_reaches_the_agents_own_console() {
-        let dir = std::env::temp_dir().join(format!("nubi-type-test-{}", std::process::id()));
+        let reads = typed_into_a_console("type", "", "Fix the café test 日本 👍\nthen push");
+        assert_eq!(reads.concat(), "Fix the café test 日本 👍\nthen push\r");
+        assert_eq!(reads.last().map(String::as_str), Some("\r"), "Enter arrives on its own: {reads:?}");
+    }
+
+    #[test]
+    fn stopping_presses_escape_and_types_nothing() {
+        assert_eq!(typed_into_a_console("stop", " escape", "not typed"), ["\u{1b}"]);
+    }
+
+    fn typed_into_a_console(name: &str, mode: &str, input: &str) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("nubi-{name}-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (exe, out) = (dir.join("claude.exe"), dir.join("typed.txt"));
         let me = std::env::current_exe().unwrap();
@@ -485,23 +509,21 @@ mod tests {
         assert_eq!(wait(&|text| text == "ready"), "ready");
         let target = find_target("claude", &[agent.id()]).expect("Fixture must be identifiable");
         let mut helper = fixture(&me, "type_fixture")
-            .env("NUBI_TEST_TYPE_FIXTURE", format!("nubi --type-session {} {} claude", target.pid, target.born))
+            .env("NUBI_TEST_TYPE_FIXTURE", format!("nubi --type-session {} {} claude{mode}", target.pid, target.born))
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
         use std::io::Write;
-        helper.stdin.take().unwrap().write_all("Fix the café test 日本 👍\nthen push".as_bytes()).unwrap();
+        helper.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let typed = helper.wait().unwrap();
         let text = wait(&|text| text.starts_with('['));
         let _ = agent.kill();
         agent.wait().unwrap();
         assert!(typed.success());
-        let reads: Vec<String> = serde_json::from_str(&text).expect("The fixture must see the text");
-        assert_eq!(reads.concat(), "Fix the café test 日本 👍\nthen push\r");
-        assert_eq!(reads.last().map(String::as_str), Some("\r"), "Enter arrives on its own: {reads:?}");
         std::fs::remove_file(&exe).unwrap();
         std::fs::remove_file(&out).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+        serde_json::from_str(&text).expect("The fixture must see the text")
     }
 
     #[test]

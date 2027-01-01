@@ -174,7 +174,7 @@ fn small_brightness_tile_steps_on_click() {
 }
 
 /// A Controls that never reaches Windows, showing `layout`.
-fn offline(layout: super::Layout, battery: Option<super::sys::Battery>) -> super::Controls {
+pub(crate) fn offline(layout: super::Layout, battery: Option<super::sys::Battery>) -> super::Controls {
     let toggle = |on, note: Option<&str>| super::Toggle { on, available: true, note: note.map(Into::into) };
     super::Controls {
         layout,
@@ -188,6 +188,7 @@ fn offline(layout: super::Layout, battery: Option<super::sys::Battery>) -> super
         history: Vec::new(),
         toggle_commands: std::sync::mpsc::channel().0,
         next_read: std::time::Instant::now(),
+        phone_read: std::time::Instant::now(),
         awake: Default::default(),
         tiles: Rc::new(VecModel::default()),
         system: super::sys::State {
@@ -464,4 +465,22 @@ fn tiles_say_why_they_cannot_act() {
         assert!(controls.available(id) && super::settings_page(id).is_some());
         assert!(controls.hint(id, true).contains("Windows Settings"));
     }
+}
+
+#[test]
+fn a_phone_gets_only_the_tiles_that_work_from_afar() {
+    let mut controls = offline(super::Layout::default(), Some(super::sys::Battery { percent: 78, charging: false, plugged: false, minutes: Some(180) }));
+    controls.toggles.insert("hot", super::Toggle { on: false, available: false, note: Some("No internet".into()) });
+    controls.awake = (true, "00:12:41".into());
+    let tiles = controls.show_phone();
+    let ids: Vec<_> = tiles.iter().map(|tile| tile["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["wifi", "bt", "bri", "vol", "night", "lock", "sleep", "awake", "batt"], "nothing that opens a window or is not there");
+    assert_eq!(tiles[0], serde_json::json!({ "id": "wifi", "name": "Wi-Fi", "kind": "toggle", "on": true, "value": null, "detail": "Home 5G" }));
+    assert_eq!((&tiles[3]["value"], &tiles[8]["detail"]), (&42.into(), &"78%, 3 h left".into()));
+    assert!(tiles[7]["on"] == true && tiles[7]["detail"].is_null(), "no time that ticks");
+    controls.awake.1 = "00:12:40".into();
+    assert_eq!(controls.show_phone(), tiles);
+    controls.system.brightness = None;
+    controls.system.battery = None;
+    assert_eq!(controls.show_phone().len(), tiles.len() - 2);
 }

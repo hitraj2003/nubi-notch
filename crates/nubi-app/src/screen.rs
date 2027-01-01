@@ -1,5 +1,6 @@
 //! The screen in use: the one with the window the person works in. The notch, its messages and
 //! Nubi's own windows go there, and new windows of other apps too when the person wants that.
+//! A click on a taskbar says it too: that screen counts at once, and what opens next opens there.
 //! Everything here runs on the UI thread.
 use nubi_core::settings::Settings;
 use std::{
@@ -7,23 +8,39 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, RECT},
+    Foundation::{HWND, LPARAM, POINT, RECT},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL},
     UI::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
-        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
         WindowsAndMessaging::*,
     },
 };
 
 /// How long a window is in front before its screen counts, so that passing over windows moves nothing.
 const SETTLE: Duration = Duration::from_millis(250);
+/// How long an app may take to show its window after the click on the taskbar.
+const OPENING: Duration = Duration::from_secs(10);
+
+/// A click on a taskbar that nothing has followed yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Click {
+    screen: usize,
+    /// The window in front before it. That it still is says nothing about where the person is now.
+    front: isize,
+    until: Instant,
+}
 
 thread_local! {
     static IN_USE: Cell<usize> = const { Cell::new(0) };
     /// The screen that may be next, and since when.
     static NEXT: Cell<Option<(usize, Instant)>> = const { Cell::new(None) };
-    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    static CLICK: Cell<Option<Click>> = const { Cell::new(None) };
+    /// The window the person works in, or worked in before the taskbar or Start came to the front.
+    static FRONT: Cell<isize> = const { Cell::new(0) };
+    /// New windows of every app are moved, not only the one opened from a taskbar.
+    static ALL: Cell<bool> = const { Cell::new(false) };
+    static HOOK: RefCell<Option<[Hook; 2]>> = const { RefCell::new(None) };
 }
 
 /// All screens, in the order of `Settings::monitor`.
@@ -76,16 +93,66 @@ fn settle(current: usize, next: Option<(usize, Instant)>, seen: Option<usize>, n
     }
 }
 
-/// Looks at the window in front. Called on every turn of the UI timer.
-pub fn track(now: Instant) {
+fn index(monitor: HMONITOR) -> Option<usize> {
+    screens().iter().position(|other| *other == monitor)
+}
+
+/// The click after the button went down on `window`, which is a taskbar when it has a `screen`.
+fn clicked(before: Option<Click>, window: isize, screen: Option<usize>, front: isize, now: Instant) -> Option<Click> {
+    match screen {
+        Some(screen) => Some(Click { screen, front, until: now + OPENING }),
+        // Back to work in the same window. Menus and previews of the taskbar are other windows.
+        None => before.filter(|click| click.front != window),
+    }
+}
+
+/// Notes a click on a taskbar.
+fn press(now: Instant) {
+    // SAFETY: only reads. The lowest bit: pressed and let go since the last look.
+    let pressed = [VK_LBUTTON, VK_RBUTTON].map(|button| unsafe { GetAsyncKeyState(i32::from(button)) } != 0);
+    let mut at = POINT { x: 0, y: 0 };
+    if !pressed.contains(&true) || unsafe { GetCursorPos(&mut at) } == 0 {
+        return;
+    }
+    let window = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+    if window.is_null() {
+        return;
+    }
+    let screen = matches!(class(window).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd").then(|| index(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) })).flatten();
+    CLICK.set(clicked(CLICK.get(), window as isize, screen, FRONT.get(), now));
+    if let Some(screen) = screen {
+        IN_USE.set(screen);
+        NEXT.set(None);
+    }
+}
+
+/// Looks at the window in front. Called on every turn of the UI timer. `follow`: Nubi follows the screen in use.
+pub fn track(now: Instant, follow: bool) {
+    if follow {
+        press(now);
+    } else {
+        CLICK.set(None);
+    }
     // SAFETY: only reads.
     let window = unsafe { GetForegroundWindow() };
     // Tool windows are palettes and Nubi's own notch and messages.
     let counts = !window.is_null() && unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW as isize == 0 && unsafe { IsIconic(window) } == 0;
-    let seen = counts
+    let class = class(window);
+    let counts = counts && !part_of_windows(&class);
+    let click = CLICK.get().map(|click| match class.as_str() {
+        // Start or search is open: the person is still choosing.
+        "Windows.UI.Core.CoreWindow" => Click { until: now + OPENING, ..click },
+        _ => click,
+    }).filter(|click| now < click.until);
+    CLICK.set(click);
+    let waiting = click.is_some_and(|click| click.front == window as isize);
+    if counts && !waiting {
+        FRONT.set(window as isize);
+    }
+    let seen = (counts && !waiting)
         .then(|| unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) })
-        .filter(|monitor| !monitor.is_null() && !part_of_windows(&class(window)))
-        .and_then(|monitor| screens().iter().position(|other| *other == monitor));
+        .filter(|monitor| !monitor.is_null())
+        .and_then(index);
     let (current, next) = settle(IN_USE.get(), NEXT.get(), seen, now);
     IN_USE.set(current);
     NEXT.set(next);
@@ -171,17 +238,19 @@ impl Drop for Hook {
     }
 }
 
-/// Moves new windows of other apps to the screen in use, or stops doing it.
-pub fn follow_windows(on: bool) {
+/// Moves new windows of other apps to the screen in use, or stops doing it. What is opened from a taskbar
+/// goes to the screen of that taskbar either way, so Windows is asked for news while such a click waits.
+pub fn follow_windows(all: bool) {
+    ALL.set(all);
+    let on = all || CLICK.get().is_some();
     HOOK.with_borrow_mut(|hook| {
         if on == hook.is_some() {
             return;
         }
         *hook = on
             // SAFETY: out of context, so the callback runs on this thread, which has a message loop.
-            .then(|| unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, std::ptr::null_mut(), Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) })
-            .filter(|hook| !hook.is_null())
-            .map(Hook);
+            .then(|| [EVENT_OBJECT_SHOW, EVENT_SYSTEM_MINIMIZEEND].map(|event| Hook(unsafe { SetWinEventHook(event, event, std::ptr::null_mut(), Some(shown), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) })))
+            .filter(|hooks| hooks.iter().all(|hook| !hook.0.is_null()));
     });
 }
 
@@ -190,7 +259,7 @@ fn a_window(style: u32, extended: u32, owned: bool) -> bool {
     style & WS_CAPTION == WS_CAPTION && style & (WS_CHILD | WS_MINIMIZE) == 0 && extended & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0 && !owned
 }
 
-unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, child: i32, _: u32, _: u32) {
+unsafe extern "system" fn shown(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, child: i32, _: u32, _: u32) {
     if window.is_null() || object != OBJID_WINDOW || child != 0 {
         return;
     }
@@ -200,7 +269,12 @@ unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, window: HWND, object: 
     };
     // While the button is down the person is placing it, such as a browser tab pulled out to another screen.
     if a_window(style, extended, owned) && !pressed && !part_of_windows(&class(window)) {
-        bring(window, IN_USE.get());
+        // The first window after a click on a taskbar is the one it opened, or brought back.
+        match CLICK.take() {
+            Some(click) => bring(window, click.screen),
+            None if ALL.get() && event == EVENT_OBJECT_SHOW => bring(window, IN_USE.get()),
+            None => {}
+        }
     }
 }
 
@@ -246,6 +320,64 @@ mod tests {
         assert!(!a_window(WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, false));
         assert!(!a_window(WS_OVERLAPPEDWINDOW | WS_MINIMIZE, 0, false));
         assert!(part_of_windows("Shell_TrayWnd") && !part_of_windows("CASCADIA_HOSTING_WINDOW_CLASS"));
+    }
+
+    #[test]
+    fn a_click_on_a_taskbar_waits_for_its_window() {
+        let now = Instant::now();
+        let click = Click { screen: 1, front: 7, until: now + OPENING };
+        assert_eq!(clicked(None, 3, Some(1), 7, now), Some(click));
+        assert_eq!(clicked(Some(click), 4, None, 7, now), Some(click), "its menu or preview");
+        assert_eq!(clicked(Some(click), 7, None, 7, now), None, "back in the window from before");
+        assert_eq!(clicked(None, 4, None, 7, now), None);
+    }
+
+    /// Opens Character Map for a moment on each screen in turn: `cargo test -p nubi-app from_a_taskbar -- --ignored`. Needs two screens.
+    #[test]
+    #[ignore = "opens a window on this PC"]
+    fn a_window_from_a_taskbar_opens_and_comes_back_on_its_screen() {
+        unsafe extern "system" fn find(window: HWND, data: LPARAM) -> i32 {
+            // SAFETY: the enumeration is synchronous and hands over its live pair.
+            let (process, found) = unsafe { &mut *(data as *mut (u32, HWND)) };
+            let mut owner = 0;
+            unsafe { GetWindowThreadProcessId(window, &mut owner) };
+            if owner == *process && unsafe { IsWindowVisible(window) } != 0 { *found = window; }
+            1
+        }
+        let click = |screen| {
+            CLICK.set(Some(Click { screen, front: 0, until: Instant::now() + OPENING }));
+            follow_windows(false);
+        };
+        let turn = |time: Duration| {
+            let end = Instant::now() + time;
+            while Instant::now() < end {
+                let mut message: MSG = unsafe { std::mem::zeroed() };
+                while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 { unsafe { DispatchMessageW(&message) }; }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert!(screens().len() > 1, "needs two screens");
+        let mut results = Vec::new();
+        for screen in [1, 0] {
+            click(screen);
+            let mut app = std::process::Command::new("charmap.exe").spawn().unwrap();
+            turn(Duration::from_millis(1500));
+            let mut found = (app.id(), std::ptr::null_mut());
+            unsafe { EnumWindows(Some(find), &mut found as *mut (u32, HWND) as LPARAM) };
+            let on = || index(unsafe { MonitorFromWindow(found.1, MONITOR_DEFAULTTONEAREST) });
+            let opened = on();
+            unsafe { ShowWindowAsync(found.1, SW_SHOWMINNOACTIVE) };
+            turn(Duration::from_millis(600));
+            click(1 - screen);
+            unsafe { ShowWindowAsync(found.1, SW_RESTORE) };
+            turn(Duration::from_millis(1000));
+            results.push((opened, on(), CLICK.get()));
+            let _ = app.kill();
+            let _ = app.wait();
+        }
+        CLICK.set(None);
+        follow_windows(false);
+        assert_eq!(results, [(Some(1), Some(0), None), (Some(0), Some(1), None)]);
     }
 
     #[test]

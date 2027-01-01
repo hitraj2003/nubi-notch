@@ -66,6 +66,12 @@ pub struct HookMsg {
     /// How many tests failed, when the output says so.
     #[serde(default)]
     pub tests_failed: Option<u32>,
+    /// The sub-agent this is about, or that did this. None for the session itself.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// Name of the Claude config folder the session runs with. Empty: an older helper that does not say.
+    #[serde(default)]
+    pub account: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -333,6 +339,8 @@ pub fn build_msg(provider: &str, raw: &Value, pids: Vec<u32>) -> Option<HookMsg>
         failed,
         tests,
         tests_failed,
+        agent_id: s(raw, "agent_id"),
+        account: String::new(),
     })
 }
 

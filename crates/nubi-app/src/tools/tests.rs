@@ -770,6 +770,8 @@ fn the_daily_summary_is_done_in_the_notch() {
     press("Write summary");
     assert_eq!(page.get_text(), "Fixed the login.\nThe list shows the right date.");
     assert!(crate::ui_test::controls(&ui).iter().any(|control| control.label == "Copy the summary"));
+    press("Make a list");
+    assert!(page.get_text().starts_with("shop\n- Kind 1: fix the login"), "without Claude, so also without internet: {}", page.get_text());
     press("Write again");
     crate::ui_test::settle(&ui);
     shot("daily-notch-written.png");

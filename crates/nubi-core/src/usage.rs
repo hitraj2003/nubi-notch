@@ -174,12 +174,8 @@ pub fn parse_codex(v: &Value) -> Vec<Window> {
     out
 }
 
-fn fetch_claude() -> Outcome {
-    let dir = std::env::var("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")));
-    let Some(dir) = dir else {
+fn fetch_claude(account: &str) -> Outcome {
+    let Some((_, dir)) = crate::accounts::all().into_iter().find(|(name, _)| name == account) else {
         return Outcome::Unavailable("no home directory".into());
     };
     let text = [".credentials.json", "credentials.json"]
@@ -244,23 +240,25 @@ fn fetch_codex() -> Outcome {
     }
 }
 
-pub fn fetch(provider: &str) -> Outcome {
-    if provider == "codex" {
+/// `key`: a provider, or one of its accounts.
+pub fn fetch(key: &str) -> Outcome {
+    if key == "codex" {
         fetch_codex()
     } else {
-        fetch_claude()
+        fetch_claude(crate::accounts::parts(key).1)
     }
 }
 
 /// Apply an outcome to the shown usage; returns the next poll time (unix seconds).
-pub fn apply(provider: &str, out: Outcome, prev: Option<&Usage>) -> (Usage, i64) {
+pub fn apply(key: &str, out: Outcome, prev: Option<&Usage>) -> (Usage, i64) {
     let now = now_s();
     let keep = prev.map(|p| p.windows.clone()).unwrap_or_default();
     let fetched_ms = prev
         .filter(|p| !p.windows.is_empty())
         .and_then(|p| p.fetched_ms);
     let mk = |status: &str, msg: Option<String>, windows: Vec<Window>| Usage {
-        provider: provider.into(),
+        provider: crate::accounts::parts(key).0.into(),
+        account: crate::accounts::parts(key).1.into(),
         status: status.into(),
         message: msg,
         windows,

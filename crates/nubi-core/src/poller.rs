@@ -28,14 +28,20 @@ pub fn start(app: impl Host) {
             let kicked = KICK.swap(false, Ordering::SeqCst);
             let forced = FORCE.swap(false, Ordering::SeqCst);
             let now = (crate::state::now_ms() / 1000) as i64;
+            // Files are read outside the lock.
+            let open = crate::accounts::open_sessions();
             let settings = {
                 let st = app.shared();
                 let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
                 g.sweep();
+                g.meet(&open);
                 g.settings.clone()
             };
-            for p in ["claude", "codex"] {
-                if !settings.wants(p) {
+            let mut keys: Vec<String> = crate::accounts::all().iter().map(|(name, _)| crate::accounts::key("claude", name)).collect();
+            keys.push("codex".into());
+            for p in keys.iter().map(String::as_str) {
+                let claude = p != "codex";
+                if !settings.wants(crate::accounts::parts(p).0) {
                     continue;
                 }
                 let due = next.get(p).copied().unwrap_or(0);
@@ -49,12 +55,12 @@ pub fn start(app: impl Host) {
                 }
                 // Claude numbers arrive from the status line while a session is open; the API is
                 // only a fallback when none has reported for 30 minutes.
-                if p == "claude" && !forced {
+                if claude && !forced {
                     let st = app.shared();
                     let live =
                         st.0.lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .claude_live_ms;
+                            .live_ms.get(p).copied().unwrap_or(0);
                     if live > 0 && crate::state::now_ms().saturating_sub(live) < 30 * 60 * 1000 {
                         continue;
                     }
@@ -68,7 +74,7 @@ pub fn start(app: impl Host) {
                 }
                 g.usage.insert(p.to_string(), u);
                 // Claude's API is only a fallback now: ask it at most every 30 minutes.
-                let n = if p == "claude" {
+                let n = if claude {
                     n.max(now + 30 * 60)
                 } else {
                     n

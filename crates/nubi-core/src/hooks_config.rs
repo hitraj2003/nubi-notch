@@ -63,6 +63,11 @@ const CLAUDE_EVENTS: &[EventSpec] = &[
         timeout: Some(10),
     },
     EventSpec {
+        name: "SubagentStart",
+        matcher: None,
+        timeout: Some(10),
+    },
+    EventSpec {
         name: "SubagentStop",
         matcher: None,
         timeout: Some(10),

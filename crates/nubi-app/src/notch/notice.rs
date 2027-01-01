@@ -31,10 +31,6 @@ pub(super) fn connect(ui: &NotchWindow, host: NativeHost) {
         if !withdraw(&host, &id) || !yes {
             return;
         }
-        if id == "meeting" {
-            host.today.join();
-            return;
-        }
         let event = match id.as_str() {
             "crash" => UiEvent::Activate(Action::Crash),
             "daily" => UiEvent::ShowDay,

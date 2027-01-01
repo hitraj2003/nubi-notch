@@ -371,9 +371,9 @@ impl Inner {
         }
     }
 
-    fn nearly_out(&self, provider: &str) -> bool {
+    fn nearly_out(&self, session: &Session) -> bool {
         let now = (now_ms() / 1000) as i64;
-        self.usage.get(provider).is_some_and(|usage| {
+        self.usage.get(&crate::accounts::key(&session.provider, &session.account)).is_some_and(|usage| {
             usage.windows.iter().any(|window| window.used_percent >= NEARLY_OUT && window.resets_at.is_some_and(|at| at > now))
         })
     }
@@ -389,7 +389,7 @@ impl Inner {
             return Some("Paused: the last task did not start");
         }
         match &session.done {
-            _ if self.nearly_out(&session.provider) => Some("Paused: the limit is nearly used up"),
+            _ if self.nearly_out(session) => Some("Paused: the limit is nearly used up"),
             Some(done) if done.failed => Some("Paused: it stopped with an error"),
             Some(done) if session.state == "done" && done.message.trim_end().ends_with('?') => Some("Paused: it asked you something"),
             _ if session.state != "done" => Some("Paused: it did not finish the last task"),

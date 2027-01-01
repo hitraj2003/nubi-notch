@@ -5,7 +5,7 @@ export { IconFrames } from "icons.slint";
 export { NativeLauncher } from "runtime.slint";
 export { ParityPanel, DailyData, DailyGroup, DailyRow } from "panel.slint";
 export { AgentsWindow, WatchData, WatchRow } from "watch.slint";
-export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay } from "panel-data.slint";
+export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay, PanelPhone } from "panel-data.slint";
 export { Session, Fixture } from "fixture.slint";
 export { NotchData, NotchUpdate, NotchNotice, NotchSession, NotchDetail, StoryRow, NotchTask, AwayAgent, NotchProvider, UsageWindow, UsageStory, NotchRequest, RequestOption } from "notch-data.slint";
 import { NotchData, NotchProvider } from "notch-data.slint";
@@ -17,8 +17,6 @@ import { ControlsPane, TileGallery } from "controls.slint";
 import { ControlsData } from "controls-data.slint";
 import { MusicPane } from "media.slint";
 import { ToolsPane } from "tools.slint";
-import { TodayPane, TodayData } from "today.slint";
-export { TodayData, TodayRow, TodayMeeting, TodayTodo } from "today.slint";
 import { ToolsData } from "tools-data.slint";
 export { Kit } from "kit.slint";
 export { ToolsData, ClipboardRow, ToolColor, MonitorRow, ShelfRow } from "tools-data.slint";
@@ -136,16 +134,16 @@ export component NotchWindow inherits Window {
     private property <int> tip-index: -1;
     private property <length> tab-tip-x;
     // Numbers are fixed. 0 was Waiting, now in Sessions (owner, 2026-12-24); 3 was DeskTime, removed (owner, 2026-12-25).
-    private property <[string]> tab-names: ["", "Sessions", "Usage", "", "Controls", "Music", "Tools", "Today"];
+    private property <[string]> tab-names: ["", "Sessions", "Usage", "", "Controls", "Music", "Tools"];
     // Display order of the tab strip. Controls (internal index 4) shows first.
-    private property <[int]> tab-order: TodayData.on ? (MediaData.active ? [4, 5, 6, 7, 1, 2] : [4, 6, 7, 1, 2]) : MediaData.active ? [4, 5, 6, 1, 2] : [4, 6, 1, 2];
+    private property <[int]> tab-order: MediaData.active ? [4, 5, 6, 1, 2] : [4, 6, 1, 2];
     private property <bool> tools-visible: root.opened && root.tab == 6;
     changed tools-visible => { ToolsData.visible = self.tools-visible; ToolsData.visibility-changed(); }
     // Runs after the state update, so the tools can take their own locks.
     private property <bool> agents-hold-awake: ToolsData.awake-agents && ToolsData.agents-working;
     changed agents-hold-awake => { ToolsData.visibility-changed(); }
     // Leave the Music tab when the app stops reporting a track.
-    changed tab-order => { if (root.tab == 5 && !MediaData.active) || (root.tab == 7 && !TodayData.on) { root.tab = 4; root.tab-selected(4); } }
+    changed tab-order => { if root.tab == 5 && !MediaData.active { root.tab = 4; root.tab-selected(4); } }
     // Pane rise from old-nubi island.css: 6px up and fade in over 380ms on open and tab change,
     // rows staggered by 28ms. Ease approximates cubic-bezier(.22,1,.36,1) as ease-out quint.
     private property <duration> pane-born;
@@ -225,7 +223,6 @@ export component NotchWindow inherits Window {
     out property <length> usage-content-height: Theme.space + (root.side ? usage-vertical.preferred-height : usage-horizontal.preferred-height);
     out property <length> music-content-height: music-pane.content-height + 6px;
     out property <length> tools-content-height: tools-pane.content-height;
-    out property <length> today-content-height: today-pane.content-height;
     // Animation settling is an acknowledgment rule, not a reason to pause a
     // readable notice. Only an actually clipped/hidden card holds its clock.
     out property <bool> update-card-visible: root.ready && root.offering && root.content-opacity > 0.01
@@ -434,7 +431,7 @@ export component NotchWindow inherits Window {
                     tabs-strip := HorizontalLayout { x: root.side ? 0px : max(0px, min((parent.width - self.width) / 2, header.icons-x - self.width - 8px)); y: 2px; height: 28px; spacing: root.side ? 4px : 6px;
                         width: self.preferred-width;
                         for index[position] in root.tab-order : Rectangle {
-                            private property <string> icon: ["", "sessions", "usage", "", "controls", "music", "tools", "inbox"][index];
+                            private property <string> icon: ["", "sessions", "usage", "", "controls", "music", "tools"][index];
                             private property <bool> selected: root.tab == index;
                             private property <bool> hot: tab-touch.has-hover || (tab-key.has-focus && Kit.keys);
                             // Icons alone do not say enough: the name appears, like the hints on the right.
@@ -531,16 +528,25 @@ export component NotchWindow inherits Window {
                     opacity: root.pane-p;
                     // Bound wrapped editors to the visible pane, not their unwrapped preferred width.
                     content-width: self.width;
-                    content-height: root.tab == 1 ? root.sessions-content-height : root.tab == 2 ? root.usage-content-height : root.tab == 4 ? controls-pane.content-height : root.tab == 5 ? music-pane.content-height + 6px : root.tab == 7 ? today-pane.content-height : tools-pane.content-height;
+                    content-height: root.tab == 1 ? root.sessions-content-height : root.tab == 2 ? root.usage-content-height : root.tab == 4 ? controls-pane.content-height : root.tab == 5 ? music-pane.content-height + 6px : tools-pane.content-height;
                     interactive: root.menu-key == "" && !(root.tab == 4 && ControlsData.editing);
                     // Preserve native file drags and text selection; the wheel still scrolls Tools.
                     mouse-drag-pan-enabled: root.tab != 6;
                     sessions-pane := SessionsPane { visible: root.tab == 1; live: root.tab == 1 && root.view-mode == 3; side: root.side; up: root.up; x: 0px; y: 0px; width: parent.width; height: self.content-height; }
                     usage-pane := Rectangle { visible: root.tab == 2; x: 10px; y: Theme.space; width: parent.width - 20px; height: parent.height - Theme.space;
-                        usage-horizontal := HorizontalLayout { visible: !root.side; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 33px;
-                            for provider in NotchData.providers : UsageBlock { provider: provider; }
+                        // Two in a row: a second Claude account makes three.
+                        usage-horizontal := VerticalLayout { visible: !root.side; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 16px;
+                            for row in ceil(NotchData.providers.length / 2) : VerticalLayout { spacing: 16px;
+                                if row > 0 : Divider { }
+                                HorizontalLayout { spacing: 16px;
+                                    UsageBlock { provider: NotchData.providers[row * 2]; }
+                                    if row * 2 + 1 < NotchData.providers.length : Divider { vertical: true; width: Theme.pixel; }
+                                    if row * 2 + 1 < NotchData.providers.length : UsageBlock { provider: NotchData.providers[row * 2 + 1]; }
+                                    if row > 0 && row * 2 + 1 == NotchData.providers.length : Rectangle { width: Theme.pixel; }
+                                    if row > 0 && row * 2 + 1 == NotchData.providers.length : Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; }
+                                }
+                            }
                         }
-                        if !root.side && NotchData.providers.length == 2 : Divider { vertical: true; x: Theme.snap(parent.width / 2); y: 0px; width: Theme.pixel; height: usage-horizontal.height; }
                         usage-vertical := VerticalLayout { visible: root.side; x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 16px;
                             for provider[index] in NotchData.providers : VerticalLayout { spacing: 16px;
                                 if index > 0 : Divider { }
@@ -551,7 +557,6 @@ export component NotchWindow inherits Window {
                     controls-pane := ControlsPane { visible: root.tab == 4; side: root.side; x: 0px; y: 6px; width: parent.width; height: self.content-height; }
                     music-pane := MusicPane { visible: root.tab == 5; side: root.side; x: 0px; y: 6px; width: parent.width; height: self.content-height; }
                     tools-pane := ToolsPane { visible: root.tab == 6; side: root.side; up: root.up; width: parent.width; height: self.content-height; }
-                    today-pane := TodayPane { visible: root.tab == 7; x: 0px; y: 0px; width: parent.width; height: self.content-height; }
                 }
                 // More follows below. Less than 8px is only padding.
                 if viewport.content-height + viewport.content-y > viewport.height + 8px : more-below := Rectangle { x: viewport.x; y: viewport.y + viewport.height - self.height; width: viewport.width; height: 32px; opacity: root.pane-p;

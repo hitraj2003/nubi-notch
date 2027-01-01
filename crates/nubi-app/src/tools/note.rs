@@ -9,6 +9,8 @@ pub struct Note {
     path: PathBuf,
     changed: Option<Instant>,
     pub failed: bool,
+    /// Goes up with every change. It starts at the time, so an old one from before a restart does not fit by chance.
+    pub version: u64,
 }
 impl Note {
     pub fn empty(path: PathBuf) -> Self {
@@ -17,6 +19,7 @@ impl Note {
             path,
             changed: None,
             failed: false,
+            version: nubi_core::state::now_ms() / 1000,
         }
     }
     pub fn load(path: PathBuf) -> Result<Self, String> {
@@ -32,6 +35,7 @@ impl Note {
     }
     pub fn edit(&mut self, text: String, now: Instant) {
         self.text = text;
+        self.version += 1;
         self.changed = Some(now);
         self.failed = false;
     }

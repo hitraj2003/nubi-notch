@@ -1,8 +1,8 @@
 import { Theme } from "theme.slint";
 import { Kit } from "kit.slint";
 import { NotchData, NotchSession, NotchProvider } from "notch-data.slint";
-import { PageMotion, PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay } from "panel-data.slint";
-export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay }
+import { PageMotion, PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay, PanelPhone, PanelFolder, PanelDid } from "panel-data.slint";
+export { PanelData, PanelField, FieldChoice, PanelAlert, PanelRelease, CalendarDay, PanelPhone, PanelFolder, PanelDid }
 import { FieldRow, Caption, Heading, TextField } from "panel-fields.slint";
 import { RequestCard } from "notch-cards.slint";
 import { DailyData, DailyView, DailyBar, DailyGroup, DailyRow } from "daily.slint";
@@ -74,26 +74,126 @@ component HookRow inherits ListRow {
     if root.asks : PanelButton { text: "Keep on"; init => { self.take-focus-as(root.by-key); } clicked => { root.asking = ""; } }
 }
 
-// Gmail or Slack. The sign-in is in the browser; turning it off asks first, as above.
-component ServiceRow inherits ListRow {
-    in property <string> service;
-    in property <string> state;
-    in property <string> says;
+// The connection to the phone app; turning it off asks first, as above.
+component PhoneRow inherits ListRow {
+    // In Connections it leads to the Phone page.
+    in property <bool> leads;
+    callback open();
     in-out property <string> asking;
-    private property <bool> asks: root.asking == root.service && (root.state == "on" || root.state == "again");
+    private property <bool> on: PanelData.phone-state != "off";
+    private property <bool> asks: root.asking == "phone" && root.on;
     private property <bool> by-key;
     private property <bool> back;
-    detail: root.asks ? "Nubi forgets the sign-in and what it read. Your list stays." : root.says;
-    if !root.asks && root.state == "again" : PanelButton { text: "Sign in again"; clicked => { PanelData.action("connect", root.service); } }
-    if root.state == "signing" : PanelButton { text: "Cancel"; clicked => { PanelData.action("disconnect", root.service); } }
-    if !root.asks && root.state != "signing" : PanelToggle { label: root.text + " connection"; enabled: root.state != "missing"; checked: root.state == "on" || root.state == "again";
+    text: "Phone";
+    detail: root.asks ? "Your phone can no longer reach this PC. It stays in the list." : PanelData.phone-detail;
+    if !root.asks && PanelData.phone-state == "failed" : PanelButton { text: "Try again"; clicked => { PanelData.action("phone", "on"); } }
+    if !root.asks && root.leads && root.on : PanelButton { text: "Open"; label: "Open the Phone page"; clicked => { root.open(); } }
+    if !root.asks : PanelToggle { label: "Phone connection"; checked: root.on;
         init => { if root.back && root.asking == "" { root.back = false; self.take-focus-as(root.by-key); } }
         toggled => {
-            if root.state == "off" { PanelData.action("connect", root.service); }
-            else { root.by-key = self.ringed; root.back = true; root.asking = root.service; }
+            if root.on { root.by-key = self.ringed; root.back = true; root.asking = "phone"; }
+            else { PanelData.action("phone", "on"); }
         } }
-    if root.asks : PanelButton { text: "Turn off"; clicked => { root.asking = ""; PanelData.action("disconnect", root.service); } }
+    if root.asks : PanelButton { text: "Turn off"; clicked => { root.asking = ""; PanelData.action("phone", "off"); } }
     if root.asks : PanelButton { text: "Keep on"; init => { self.take-focus-as(root.by-key); } clicked => { root.asking = ""; } }
+}
+
+// The picture the phone's camera reads.
+component PhoneCode inherits Rectangle {
+    height: 220px;
+    Hair { }
+    Image { x: 20px; y: 20px; width: 180px; height: 180px; source: PanelData.phone-picture; image-rendering: pixelated; accessible-role: image; accessible-label: "Code for your phone"; }
+    VerticalLayout { x: 224px; y: 20px; width: parent.width - 244px; height: 180px; alignment: center; spacing: 6px;
+        PanelInk { text: "Scan this with the Nubi app on your phone"; font-weight: 500; height: 20px; }
+        Caption { text: "Open the app and press Scan the code. It works once, for two minutes."; }
+        Caption { text: "Or type it there:"; }
+        PanelInk { text: PanelData.phone-typed; font-family: Theme.mono; font-size: 16px; height: 22px; accessible-role: text; accessible-label: "Code to type: " + self.text; }
+        Rectangle { height: 2px; }
+        HorizontalLayout { alignment: start; spacing: 4px; height: 32px;
+            PanelButton { text: "Copy the code"; clicked => { PanelData.action("copy", PanelData.phone-code); } }
+            PanelButton { text: "Cancel"; quiet: true; clicked => { PanelData.action("phone-code", "cancel"); } } }
+    }
+}
+
+component PairedRow inherits ListRow {
+    in property <string> phone;
+    in-out property <string> asking;
+    private property <bool> asks: root.asking == "phone " + root.phone;
+    in property <string> used;
+    detail: root.asks ? "It can no longer reach this PC until you add it again." : root.used;
+    if !root.asks : PanelButton { text: "Remove"; label: "Remove " + root.text; quiet: true; clicked => { root.asking = "phone " + root.phone; } }
+    if root.asks : PanelButton { text: "Remove"; label: "Yes, remove " + root.text; clicked => { root.asking = ""; PanelData.action("phone-remove", root.phone); } }
+    if root.asks : PanelButton { text: "Keep"; clicked => { root.asking = ""; } }
+}
+
+component Problem inherits PanelInk { color: Paint.bad; wrap: word-wrap; }
+
+// Without a rule for Nubi, Windows keeps a phone on the same Wi-Fi out. Gone once it is allowed.
+component WifiRow inherits ListRow {
+    private property <bool> waits: PanelData.phone-wifi == "asking";
+    text: "Works without internet";
+    detail: root.waits ? "Windows is asking for your permission now." : PanelData.phone-wifi-error != "" ? PanelData.phone-wifi-error : "Windows has to let your phone in on the same Wi-Fi. It asks you once.";
+    PanelButton { text: "Allow"; primary: true; enabled: !root.waits; clicked => { PanelData.action("phone-wifi", ""); } }
+}
+
+// The name above a group.
+component GroupName inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 20px; padding-top: 22px; padding-bottom: 8px;
+    PanelName { text: root.text; height: 20px; font-size: 13px; color: Paint.ink-2; }
+}
+
+component PhonePage inherits VerticalLayout {
+    in-out property <string> asking;
+    callback folders();
+    private property <bool> coding: PanelData.phone-code != "";
+    PanelGroup {
+        PhoneRow { first: true; asking <=> root.asking; }
+        if root.coding : PhoneCode { }
+        if !root.coding && PanelData.phone-wifi != "" : WifiRow { }
+    }
+    HorizontalLayout { padding-left: 20px; padding-right: 20px; padding-top: 12px;
+        Caption { text: "Only phones you add here can connect. What they send is encrypted from the phone to this PC."; } }
+    if PanelData.phone-state == "on" : GroupName { text: "Phones"; }
+    if PanelData.phone-state == "on" : PanelGroup {
+        for phone[i] in PanelData.phones : PairedRow { first: i == 0; text: phone.name; phone: phone.id; used: phone.detail; asking <=> root.asking; }
+        ListRow { first: PanelData.phones.length == 0; text: "Add a phone"; detail: "With a code that the Nubi app on it scans";
+            PanelButton { text: "Show the code"; enabled: !root.coding; clicked => { PanelData.action("phone-code", ""); PanelData.settings-y = 0px; } } }
+    }
+    if PanelData.phone-state != "off" : GroupName { text: "What your phone may do"; }
+    if PanelData.phone-state != "off" : PanelGroup {
+        ListRow { first: true; text: "Allow commands"; detail: PanelData.phone-allow ? "Your phone can say yes when an agent wants to run a command" : "Off. Agents ask here, on the PC. Your phone can still deny.";
+            PanelToggle { label: "Allow commands"; checked: PanelData.phone-allow; toggled => { PanelData.action("phone-can", "allow"); } } }
+        ListRow { text: "Start new agents"; detail: PanelData.phone-start ? "Claude or Codex, only in the folders below" : "Off. Your phone cannot start an agent.";
+            PanelToggle { label: "Start new agents"; checked: PanelData.phone-start; toggled => { PanelData.action("phone-can", "start"); } } }
+        if PanelData.phone-start : ListRow { text: "Folders for new agents"; detail: PanelData.phone-folder-names;
+            PanelButton { text: "Change"; label: "Change the folders for new agents"; clicked => { root.folders(); } } }
+        ListRow { text: "Terminal"; detail: PanelData.phone-terminal-open ? "Your phone has a terminal open right now" : PanelData.phone-terminal ? "Your phone can run any command here, as you" : "Off. Your phone cannot run commands of its own.";
+            if PanelData.phone-terminal-open : PanelButton { text: "Close it"; label: "Close the terminal of your phone"; clicked => { PanelData.action("phone-terminal-close", ""); } }
+            PanelToggle { label: "Terminal"; checked: PanelData.phone-terminal; toggled => { PanelData.action("phone-can", "terminal"); } } }
+    }
+    if PanelData.phone-state != "off" : HorizontalLayout { padding-left: 20px; padding-right: 20px; padding-top: 12px;
+        Caption { text: "It asks for Face ID, a fingerprint or the phone's passcode first. This can be changed only here."; } }
+    if PanelData.phone-did.length > 0 : GroupName { text: "What it did today"; }
+    if PanelData.phone-did.length > 0 : PanelGroup {
+        for did[i] in PanelData.phone-did : Rectangle { height: 48px; // One line of text.
+            if i > 0 : Hair { }
+            PanelInk { x: 20px; y: 0px; width: parent.width - at.preferred-width - 56px; height: 100%; text: did.text; overflow: elide; }
+            at := PanelInk { x: parent.width - self.width - 20px; y: 0px; width: self.preferred-width; height: 100%; text: did.time; font-family: Theme.num; font-size: 13px; color: Paint.ink-2; }
+        }
+    }
+}
+
+component FoldersPage inherits VerticalLayout {
+    if PanelData.phone-folder-error != "" : HorizontalLayout { padding-left: 20px; padding-bottom: 12px; Problem { text: PanelData.phone-folder-error; } }
+    PanelGroup {
+        for folder[i] in PanelData.phone-folders : ListRow { first: i == 0; text: folder.name; detail: folder.path;
+            PanelToggle { label: folder.name + ", " + folder.path; checked: folder.on; toggled => { PanelData.action("phone-folder", folder.path); } } }
+        ListRow { first: PanelData.phone-folders.length == 0; text: "Another folder";
+            PanelButton { text: "Browse"; label: "Browse for another folder"; clicked => { PanelData.action("phone-browse", ""); } } }
+    }
+    HorizontalLayout { padding-left: 20px; padding-right: 20px; padding-top: 12px;
+        Caption { text: "Your phone can start an agent only in a folder that is on."; } }
 }
 
 component SessionRow inherits Rectangle {
@@ -182,7 +282,6 @@ component Empty inherits Rectangle {
         if root.text != "" : Caption { text: root.text; horizontal-alignment: center; font-size: 14px; }
     }
 }
-component Problem inherits PanelInk { color: Paint.bad; wrap: word-wrap; }
 
 component Dialog inherits PanelSheet {
     in property <string> title;
@@ -292,7 +391,10 @@ export component ParityPanel inherits Window {
             // The title reveals upward out of a mask, ahead of the content.
             Rectangle { x: root.left; y: 26px; width: root.column; height: 36px; clip: true;
                 HorizontalLayout { x: 0px; y: 32px * (1 - PageMotion.reveal(0px, 40, 360)); width: parent.width; height: 36px; spacing: 10px; alignment: start;
-                    Heading { text: root.page < 4 ? root.page-names[root.page] : root.page == 5 ? "Daily summary" : root.settings-names[root.settings-index]; }
+                    // The pages inside Connections lead back one step.
+                    if root.page == 4 && root.pane >= 8 : Rectangle { width: 32px;
+                        PanelRound { x: 0px; y: 4px; glyph: "previous"; label: "Back"; reveals: false; clicked => { root.pane = root.pane == 9 ? 8 : 6; } } }
+                    Heading { text: root.page == 4 && root.pane == 8 ? "Phone" : root.page == 4 && root.pane == 9 ? "Folders" : root.page < 4 ? root.page-names[root.page] : root.page == 5 ? "Daily summary" : root.settings-names[root.settings-index]; }
                     Caption { wrap: no-wrap; height: 40px; font-size: 14px; text: root.page == 0 ? (NotchData.pending-count > 0 ? NotchData.pending-count + " waiting" : "")
                         : root.page == 2 ? PanelData.usage-age : root.page == 3 && PanelData.alerts.length >= 50 ? "Latest 50" : root.page == 5 ? DailyData.date : ""; }
                 }
@@ -373,11 +475,12 @@ export component ParityPanel inherits Window {
                         Caption { text: PanelData.development ? "This is a test version, so it leaves your Claude and Codex settings alone." : "Turning one on adds a few lines to its settings file. Turning it off takes them out again."; } }
                     if root.pane == 6 : Rectangle { height: 20px; }
                     if root.pane == 6 : PanelGroup {
-                        ServiceRow { first: true; service: "gmail"; text: "Gmail"; state: PanelData.gmail-state; says: PanelData.gmail-detail; asking <=> root.asking; }
-                        ServiceRow { service: "slack"; text: "Slack"; state: PanelData.slack-state; says: PanelData.slack-detail; asking <=> root.asking; }
+                        PhoneRow { first: true; leads: true; asking <=> root.asking; open => { root.pane = 8; } }
                     }
                     if root.pane == 6 : HorizontalLayout { padding-left: 20px; padding-right: 20px; padding-top: 12px;
-                        Caption { text: "Mail and messages stay on this PC and never go to Claude or Codex. Nubi never sends a mail: it opens Gmail filled in, and you press Send."; } }
+                        Caption { text: "Only phones you add can connect. What they send is encrypted from the phone to this PC."; } }
+                    if root.pane == 8 : PhonePage { asking <=> root.asking; folders => { PanelData.action("phone-folders", ""); root.pane = 9; } }
+                    if root.pane == 9 : FoldersPage { }
                     if root.pane == 7 : PanelGroup {
                         ListRow { first: true; text: "Nubi"; detail: "Version " + root.app-version;
                             PanelButton { text: "What's new"; quiet: true; clicked => { PanelData.action("release-notes", ""); } }

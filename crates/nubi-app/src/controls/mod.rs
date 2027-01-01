@@ -2,18 +2,13 @@
 //! sound output name, brightness, laptop battery and Energy saver state (`sys`). Stage D: the
 //! toggles read and switch Windows (`sys::toggles`). See docs/plans/2026-11-29-controls-native.md.
 mod actions;
-mod apps;
+pub mod apps;
 mod layout;
+pub(crate) mod phone;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod sys;
 pub use sys::Com;
-
-/// The same on this thread, and without a word in the log: an address can name an account.
-#[cfg(not(test))]
-pub(crate) fn open_quietly(uri: &str) -> bool {
-    actions::open(uri)
-}
 
 /// Opens a URI such as `ms-settings:sound` with its registered handler.
 /// On a thread of its own: Windows can handle messages of this app before it returns, in the middle of a click.
@@ -107,6 +102,8 @@ pub struct Controls {
     history: Vec<Layout>,
     toggle_commands: std::sync::mpsc::Sender<toggles::Command>,
     next_read: Instant,
+    /// The same for a phone that is connected.
+    phone_read: Instant,
     /// Keep awake belongs to the Tools tab: on or off, and the time left.
     awake: (bool, slint::SharedString),
     tiles: Rc<VecModel<ControlTile>>,
@@ -145,6 +142,7 @@ impl Controls {
             history: Vec::new(),
             toggle_commands,
             next_read: Instant::now(),
+            phone_read: Instant::now(),
             awake: Default::default(),
             tiles: Rc::new(VecModel::default()),
             system: sys::State::default(),

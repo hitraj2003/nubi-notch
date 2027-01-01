@@ -156,8 +156,9 @@ export component DailyBar inherits Rectangle {
             if DailyData.writer != "" : PanelButton { primary: true; reveals: false;
                 text: DailyData.writing ? "Writing…" : DailyData.error != "" ? "Try again" : DailyData.written ? "Write again" : "Write summary";
                 enabled: !DailyData.writing && DailyData.any-ticked; clicked => { DailyData.write(); } }
-            if DailyData.writer == "" || DailyData.error != "" : PanelButton { primary: DailyData.writer == ""; reveals: false; text: "Make a list";
-                enabled: !DailyData.writing && DailyData.any-ticked; clicked => { DailyData.make-list(); } }
+            // Always there: it needs no internet, which Claude and Codex do.
+            PanelButton { primary: DailyData.writer == ""; reveals: false; text: "Make a list";
+                enabled: DailyData.any-ticked; clicked => { DailyData.make-list(); } }
         }
     }
 }

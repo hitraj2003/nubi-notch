@@ -25,6 +25,13 @@ pub struct Entry {
     pub payload: Payload,
     pub pinned: bool,
     pub at: std::time::Instant,
+    /// Stays with the entry, and is not used again after a restart: a phone keeps pictures by it.
+    pub id: u64,
+    pub at_ms: u64,
+    /// Its app asked that nobody keeps or passes it on, as password managers do. It never goes to a phone.
+    pub private: bool,
+    /// Came from a phone.
+    pub mine: bool,
 }
 #[derive(Default)]
 pub struct History {
@@ -35,14 +42,23 @@ impl History {
     pub fn clear(&mut self) {
         self.entries.retain(|entry| entry.pinned);
     }
+    #[cfg(test)]
     pub fn push(&mut self, payload: Payload) {
+        self.push_as(payload, false, false);
+    }
+    pub fn push_as(&mut self, payload: Payload, private: bool, mine: bool) {
+        let at_ms = nubi_core::state::now_ms();
         if let Some(index) = self
             .entries
             .iter()
-            .position(|entry| entry.payload == payload)
+            .position(|entry| same(&entry.payload, &payload))
         {
             let mut entry = self.entries.remove(index);
             entry.at = std::time::Instant::now();
+            entry.at_ms = at_ms;
+            // Copied from this list it comes back without the mark: once private, always private.
+            entry.private |= private;
+            entry.mine |= mine;
             self.entries.insert(0, entry);
             return;
         }
@@ -52,14 +68,26 @@ impl History {
             };
             self.entries.remove(index);
         }
+        let id = self.entries.iter().map(|entry| entry.id + 1).max().unwrap_or(0).max(at_ms);
         self.entries.insert(
             0,
             Entry {
                 payload,
                 pinned: false,
                 at: std::time::Instant::now(),
+                id,
+                at_ms,
+                private,
+                mine,
             },
         );
+    }
+}
+/// Windows may hand a picture back with a few more bytes at its end.
+fn same(a: &Payload, b: &Payload) -> bool {
+    match (a, b) {
+        (Payload::Image(kind, a), Payload::Image(other, b)) => kind == other && a.len().abs_diff(b.len()) < 64 && a.iter().zip(b).all(|(a, b)| a == b),
+        _ => a == b,
     }
 }
 
@@ -124,11 +152,34 @@ fn preferred(offered: &[u32]) -> Vec<u32> {
     offered.iter().copied().filter(|format| [DIB, DIBV5].contains(format)).chain([TEXT]).collect()
 }
 
-unsafe fn read(hwnd: HWND) -> Result<Option<Payload>, ()> {
+/// The marks an app puts beside a secret. The last two count when their number is 0.
+/// https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
+unsafe fn marked_private(offered: &[u32]) -> bool {
+    unsafe {
+        let there = |name| Some(RegisterClipboardFormatW(name)).filter(|format| offered.contains(format));
+        let zero = |format| {
+            let Ok(handle) = GetClipboardData(format) else { return false };
+            let memory = HGLOBAL(handle.0);
+            let pointer = GlobalLock(memory);
+            let zero = !pointer.is_null() && GlobalSize(memory) >= 4 && pointer.cast::<u32>().read_unaligned() == 0;
+            let _ = GlobalUnlock(memory);
+            zero
+        };
+        there(w!("ExcludeClipboardContentFromMonitorProcessing")).is_some()
+            || there(w!("Clipboard Viewer Ignore")).is_some()
+            || there(w!("CanIncludeInClipboardHistory")).is_some_and(zero)
+            || there(w!("CanUploadToCloudClipboard")).is_some_and(zero)
+    }
+}
+
+/// What was copied, and whether it is marked as private.
+unsafe fn read(hwnd: HWND) -> Result<Option<(Payload, bool)>, ()> {
     unsafe {
         OpenClipboard(Some(hwnd)).map_err(|_| ())?;
         let _open = Open;
-        for format in preferred(&offered()) {
+        let offered = offered();
+        let private = marked_private(&offered);
+        for format in preferred(&offered) {
             let Ok(handle) = GetClipboardData(format) else {
                 continue;
             };
@@ -152,10 +203,10 @@ unsafe fn read(hwnd: HWND) -> Result<Option<Payload>, ()> {
                     .take_while(|c| *c != 0)
                     .collect();
                 if !text.is_empty() {
-                    return Ok(Some(Payload::Text(String::from_utf16_lossy(&text))));
+                    return Ok(Some((Payload::Text(String::from_utf16_lossy(&text)), private)));
                 }
             } else if decode(&bytes).is_some() {
-                return Ok(Some(Payload::Image(format, bytes)));
+                return Ok(Some((Payload::Image(format, bytes), private)));
             }
         }
         Ok(None)
@@ -173,6 +224,28 @@ pub fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     image::DynamicImage::from_decoder(decoder)
         .ok()
         .map(|i| i.into_rgba8())
+}
+/// A photo file as Windows wants it. One that is too large for the list is made smaller.
+pub fn from_photo(file: &[u8]) -> Result<Payload, String> {
+    use image::ImageDecoder;
+    let read = || -> image::ImageResult<image::DynamicImage> {
+        let mut decoder = image::ImageReader::new(Cursor::new(file)).with_guessed_format()?.into_decoder()?;
+        // Phones store a photo as the camera saw it, and beside it how to turn it.
+        let turn = decoder.orientation()?;
+        let mut image = image::DynamicImage::from_decoder(decoder)?;
+        image.apply_orientation(turn);
+        Ok(image)
+    };
+    let mut image = read().map_err(|_| "This picture could not be read")?;
+    let bytes = f64::from(image.width()) * f64::from(image.height()) * 4.;
+    if bytes > MAX_PAYLOAD as f64 {
+        let part = (MAX_PAYLOAD as f64 / bytes).sqrt();
+        image = image.thumbnail((f64::from(image.width()) * part) as u32, (f64::from(image.height()) * part) as u32);
+    }
+    let mut bmp = Vec::new();
+    image.into_rgb8().write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp).map_err(|error| error.to_string())?;
+    // The clipboard takes it without the header of the file.
+    Ok(Payload::Image(DIB, bmp.split_off(14)))
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -194,7 +267,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 /// What the listener saw.
 #[derive(Debug, PartialEq)]
 pub enum Update {
-    Copied(Payload),
+    /// `true`: marked as private.
+    Copied(Payload, bool),
     Slept,
 }
 pub struct Listener {
@@ -246,8 +320,8 @@ impl Listener {
                     return;
                 }
             };
-            if let Ok(Some(payload)) = read(hwnd) {
-                let _ = sender.send(Update::Copied(payload));
+            if let Ok(Some((payload, private))) = read(hwnd) {
+                let _ = sender.send(Update::Copied(payload, private));
                 wake();
             }
             // A message-only window gets no broadcasts, so it asks for this one. Without it the list only stays.
@@ -267,9 +341,9 @@ impl Listener {
                 {
                     let _ = KillTimer(Some(hwnd), 1);
                     match read(hwnd) {
-                        Ok(Some(payload)) => {
+                        Ok(Some((payload, private))) => {
                             retries = 0;
-                            let _ = sender.send(Update::Copied(payload));
+                            let _ = sender.send(Update::Copied(payload, private));
                             wake();
                         }
                         Ok(None) => retries = 0,
@@ -360,6 +434,36 @@ mod tests {
         history.push(Payload::Text("overflow".into()));
         assert_eq!(history.entries[0].payload, Payload::Text("39".into()));
     }
+    #[test]
+    fn an_entry_keeps_its_id_and_a_private_one_stays_private() {
+        let mut history = History::default();
+        history.push_as(Payload::Text("secret".into()), true, false);
+        history.push(Payload::Text("other".into()));
+        let id = history.entries[1].id;
+        assert_ne!(id, history.entries[0].id);
+        // Copied again from the list, it comes back without the mark.
+        history.push(Payload::Text("secret".into()));
+        assert_eq!((history.entries[0].id, history.entries[0].private), (id, true));
+        history.push(Payload::Image(DIB, vec![1; 100]));
+        history.push(Payload::Image(DIB, [vec![1; 100], vec![0; 4]].concat()));
+        assert_eq!(history.entries.len(), 3);
+    }
+
+    #[test]
+    fn a_photo_becomes_a_picture_windows_can_paste() {
+        let photo = image::RgbImage::from_fn(5, 3, |x, _| image::Rgb([x as u8 * 50, 20, 30]));
+        let mut file = Vec::new();
+        photo.write_to(&mut Cursor::new(&mut file), image::ImageFormat::Png).unwrap();
+        let Payload::Image(DIB, bytes) = from_photo(&file).unwrap() else { panic!() };
+        let back = decode(&bytes).unwrap();
+        assert_eq!((back.dimensions(), back.get_pixel(4, 2).0), ((5, 3), [200, 20, 30, 255]));
+        let mut large = Vec::new();
+        image::GrayImage::new(4000, 3000).write_to(&mut Cursor::new(&mut large), image::ImageFormat::Png).unwrap();
+        let Payload::Image(DIB, bytes) = from_photo(&large).unwrap() else { panic!() };
+        assert!(decode(&bytes).is_some_and(|image| image.width() > 3000), "smaller, but it fits the list");
+        assert!(from_photo(b"not a picture").is_err());
+    }
+
     #[test]
     fn windows_dib_decodes_and_rejects_invalid_data() {
         let mut dib = vec![0u8; 44];

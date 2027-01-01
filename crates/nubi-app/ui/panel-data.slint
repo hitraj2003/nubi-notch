@@ -14,6 +14,9 @@ export struct CalendarDay { label: string, date: string }
 // Page-switch choreography (owner, 2026-11-28; LottieFiles motion-design rules): the heading
 // reveals out of a mask, card surfaces fade fast, then row contents cascade top to bottom.
 // `live` keeps animation-tick() out of idle frames.
+export struct PanelPhone { id: string, name: string, detail: string }
+export struct PanelFolder { name: string, path: string, on: bool }
+export struct PanelDid { text: string, time: string }
 export global PageMotion {
     in-out property <bool> live;
     in-out property <bool> reduced;
@@ -47,10 +50,24 @@ export global PanelData {
     in-out property <bool> claude-hooks;
     in-out property <bool> codex-hooks;
     // "missing" | "off" | "signing" | "on" | "again"
-    in property <string> gmail-state: "missing";
-    in property <string> gmail-detail;
-    in property <string> slack-state: "missing";
-    in property <string> slack-detail;
+    // "off" | "starting" | "on" | "failed"
+    in property <string> phone-state: "off";
+    in property <string> phone-detail;
+    in property <[PanelPhone]> phones;
+    in property <string> phone-code; // Empty: no picture.
+    in property <string> phone-typed; // The part of it a person types: "ABCD EFGH JKLM NPQR".
+    in property <image> phone-picture;
+    in property <bool> phone-allow: true;
+    in property <bool> phone-start: true;
+    in property <bool> phone-terminal;
+    in property <bool> phone-terminal-open; // A phone uses it right now.
+    // "" (nothing to do) | "closed" | "asking"
+    in property <string> phone-wifi;
+    in property <string> phone-wifi-error;
+    in property <[PanelFolder]> phone-folders;
+    in property <string> phone-folder-names;
+    in property <string> phone-folder-error;
+    in property <[PanelDid]> phone-did;
     in-out property <bool> development;
     in-out property <bool> report-open;
     in-out property <bool> report-fields;

@@ -1,6 +1,6 @@
 [package]
 name = "nubi-app"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 nubi-core = { path = "../nubi-core" }
+nubi-phone = { path = "../nubi-phone" }
 # The copy in vendor/, for `repaint_all`.
 i-slint-renderer-software = { version = "=1.18.1", default-features = false }
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "unstable-winit-030", "raw-window-handle-06", "accessibility"] }
@@ -23,13 +24,14 @@ chrono = "0.4"
 ureq = { version = "2", features = ["json"] }
 semver = "1"
 base64 = "0.22"
+qrcodegen = "1.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 dirs = "5"
 minisign-verify = "0.3"
 tray-icon = { version = "0.25", default-features = false }
 global-hotkey = "0.8"
 tauri-winrt-notification = "0.8"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_Media_Audio", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization"] }
+windows-sys = { version = "0.59", features = ["Wdk_System_Threading", "Win32_System_Console", "Win32_System_JobObjects", "Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_Media_Audio", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization"] }
 windows-link = "0.2"
 windows-core = "0.62"
 windows-numerics = "0.3"

@@ -2,6 +2,7 @@
 //! The tab shows only while an app reports a track (`MediaData.active`).
 mod lyrics;
 mod output;
+pub(crate) mod phone;
 mod session;
 
 use crate::{MediaData, MediaLine, NotchWindow, OutputApp, OutputDevice};
@@ -57,6 +58,11 @@ pub struct Music {
     /// Ticks since the last sound output refresh.
     output_age: u32,
     updates: Receiver<Update>,
+    /// The cover of the song and the word a phone asks for it with.
+    art: Option<(String, session::Art)>,
+    told: Option<phone::Told>,
+    /// When the outputs are read again for a phone.
+    phone_read: Instant,
 }
 
 impl Music {
@@ -77,6 +83,9 @@ impl Music {
             app_set: None,
             output_age: 0,
             updates: media.updates,
+            art: None,
+            told: None,
+            phone_read: Instant::now(),
         }));
         let data = ui.global::<MediaData>();
         data.set_lines(this.borrow().lines.clone().into());
@@ -147,8 +156,13 @@ impl Music {
         for update in updates {
             match update {
                 Update::Track(track, at) => self.set_track(ui, track.map(|track| (track, at))),
-                Update::Art(Some(art)) => show_cover(ui, art.width, art.height, art.rgba),
-                Update::Art(None) => ui.global::<MediaData>().set_has_art(false),
+                Update::Art(art) => {
+                    self.art = art.clone().map(|art| (phone::word(&art), art));
+                    match art {
+                        Some(art) => show_cover(ui, art.width, art.height, art.rgba),
+                        None => ui.global::<MediaData>().set_has_art(false),
+                    }
+                }
             }
         }
         let found: Vec<Found> = self.found_rx.try_iter().collect();
@@ -323,12 +337,14 @@ fn named(devices: impl Iterator<Item = (String, String, bool)>) -> Vec<OutputDev
         .collect()
 }
 
+/// Headphones for music and for calls can share a name; the detail tells them apart.
+fn label(device: &OutputDevice, all: &[OutputDevice]) -> slint::SharedString {
+    let shared = all.iter().filter(|other| other.name == device.name).count() > 1;
+    if shared && !device.detail.is_empty() { slint::format!("{} ({})", device.name, device.detail) } else { device.name.clone() }
+}
+
 fn show_devices(ui: &NotchWindow, model: &VecModel<OutputDevice>, devices: Vec<OutputDevice>) {
-    // Headphones for music and for calls can share a name; the detail tells them apart.
-    let label = |device: &OutputDevice| {
-        let shared = devices.iter().filter(|other| other.name == device.name).count() > 1;
-        if shared && !device.detail.is_empty() { slint::format!("{} ({})", device.name, device.detail) } else { device.name.clone() }
-    };
+    let label = |device: &OutputDevice| label(device, &devices);
     let data = ui.global::<MediaData>();
     let now = devices.iter().find(|device| device.default);
     data.set_device(now.map(label).unwrap_or_default());

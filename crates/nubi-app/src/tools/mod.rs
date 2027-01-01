@@ -7,6 +7,7 @@ mod command;
 mod file_shelf;
 mod keep_awake;
 mod note;
+pub(crate) mod phone;
 mod system_monitor;
 #[cfg(test)]
 mod tests;
@@ -94,6 +95,11 @@ pub struct Tools {
     last_tool: i32,
     /// The calculator line holds an answer.
     answered: bool,
+    /// The shelf as a phone gets it. Made with the rows of the notch.
+    shelf_part: serde_json::Value,
+    /// When the running timer ends, as the phone was told.
+    timer_ends: Option<u64>,
+    health: phone::Health,
 }
 impl Tools {
     pub fn connect(ui: &NotchWindow, host: crate::host::NativeHost) -> Rc<RefCell<Self>> {
@@ -133,15 +139,21 @@ impl Tools {
             pictures: Default::default(),
             picture_results: mpsc::channel(),
             answered: false,
+            shelf_part: Default::default(),
+            timer_ends: None,
+            health: Default::default(),
             last_tool,
         }));
         let weak = ui.as_weak();
-        match clipboard::Listener::start(move || {
-            let _ = weak
-                .upgrade_in_event_loop(|ui| ui.global::<ToolsData>().invoke_clipboard_received());
-        }) {
-            Ok(listener) => this.borrow_mut().listener = Some(listener),
-            Err(error) => ui.global::<ToolsData>().set_error(error.into()),
+        // Tests must not read what the person copied.
+        if !cfg!(test) {
+            match clipboard::Listener::start(move || {
+                let _ = weak
+                    .upgrade_in_event_loop(|ui| ui.global::<ToolsData>().invoke_clipboard_received());
+            }) {
+                Ok(listener) => this.borrow_mut().listener = Some(listener),
+                Err(error) => ui.global::<ToolsData>().set_error(error.into()),
+            }
         }
         let owner = this.clone();
         let weak = ui.as_weak();
@@ -155,7 +167,7 @@ impl Tools {
                     .unwrap_or_default();
                 for update in incoming {
                     match update {
-                        clipboard::Update::Copied(payload) => this.history.push(payload),
+                        clipboard::Update::Copied(payload, private) => this.history.push_as(payload, private, false),
                         clipboard::Update::Slept => this.history.clear(),
                     }
                     this.clipboard_dirty = true;
@@ -1041,11 +1053,13 @@ impl Tools {
             self.pictures.insert(path.clone(), None);
             let (path, results, weak) = (path.clone(), self.picture_results.0.clone(), ui.as_weak());
             let _ = std::thread::Builder::new().name("nubi-picture".into()).spawn(move || {
-                let Some(image) = file_shelf::picture(&path) else { return };
+                // Twice the 92px it is drawn at.
+                let Some(image) = file_shelf::picture(&path, 184) else { return };
                 let _ = results.send((path, Picture::clone_from_slice(image.as_raw(), image.width(), image.height())));
                 let _ = weak.upgrade_in_event_loop(|ui| ui.global::<ToolsData>().invoke_shelf_pictures_received());
             });
         }
+        self.shelf_part = self.shelf_for_phone();
         let rows: Vec<_> = self
             .shelf
             .paths

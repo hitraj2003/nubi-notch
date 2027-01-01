@@ -10,7 +10,7 @@ use windows::{
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
         UI::Shell::{
             FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, FOS_ALLNONSTORAGEITEMS,
-            FOS_DONTADDTORECENT, FOS_NODEREFERENCELINKS, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF_ICONONLY,
+            FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS, FOS_PICKFOLDERS, SIGDN, SIGDN_FILESYSPATH, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF_ICONONLY,
         },
     },
 };
@@ -66,6 +66,23 @@ fn choose(owner: Option<isize>) -> windows::core::Result<String> {
         let item = dialog.GetResult()?;
         Ok(id(&said(&item, SIGDN_NORMALDISPLAY)?, &said(&item, SIGDN_DESKTOPABSOLUTEPARSING)?))
     }
+}
+
+/// Asks for a folder. None when the person closes the dialog. It waits: not on the UI thread.
+pub fn pick_folder(owner: Option<isize>) -> Option<String> {
+    let ready = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let ask = || unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT)?;
+        dialog.SetTitle(w!("Choose a folder for new agents"))?;
+        dialog.Show(owner.map(|handle| HWND(handle as _)))?;
+        said(&dialog.GetResult()?, SIGDN_FILESYSPATH)
+    };
+    let folder = ask().ok();
+    if ready {
+        unsafe { CoUninitialize() };
+    }
+    folder
 }
 
 fn dialog() -> windows::core::Result<IFileOpenDialog> {

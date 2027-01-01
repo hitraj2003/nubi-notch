@@ -89,6 +89,29 @@ pub struct Settings {
     pub daily_at: String,
     /// Keep a note of each finished turn on this PC, for the daily summary.
     pub remember_day: bool,
+    /// A paired phone may connect to this PC over the internet.
+    pub phone: bool,
+    /// What paired phones may do of the things that could do harm. Changed only on this PC.
+    pub phone_can: PhoneCan,
+    /// Folders in which a phone may start an agent.
+    pub phone_folders: Vec<String>,
+}
+
+/// A switch for each thing a phone could do harm with (owner, 2026-12-30). The PC refuses what is off.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct PhoneCan {
+    pub allow: bool,
+    pub start: bool,
+    pub rules: bool,
+    pub unlock: bool,
+    pub terminal: bool,
+}
+
+impl Default for PhoneCan {
+    fn default() -> Self {
+        Self { allow: true, start: true, rules: true, unlock: false, terminal: false }
+    }
 }
 
 impl Default for Settings {
@@ -139,6 +162,9 @@ impl Default for Settings {
             away_card: true,
             daily_at: String::new(),
             remember_day: true,
+            phone: false,
+            phone_can: PhoneCan::default(),
+            phone_folders: Vec::new(),
         }
     }
 }

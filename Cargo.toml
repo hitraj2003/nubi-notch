@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nubi-core", "crates/nubi-hook", "crates/nubi-app"]
+members = ["crates/nubi-core", "crates/nubi-hook", "crates/nubi-app", "crates/nubi-phone", "crates/nubi-sync"]
 resolver = "2"
 exclude = ["crates/nubi-app/vendor/i-slint-renderer-software"]
 

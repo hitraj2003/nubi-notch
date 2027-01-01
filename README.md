@@ -116,10 +116,6 @@ These are ideas we are working towards. They have no dates, and some may change 
 
 - **Nubi on your phone**: see your agents, reply, pick answers and check usage from iPhone or Android.
 
-**For your work day**
-
-- **Slack and Gmail**: a short to-do list, meeting alerts and what still waits for you.
-
 **For the notch**
 
 - **Better lyrics**: lyrics that stay in time with music videos that have a long intro or outro.

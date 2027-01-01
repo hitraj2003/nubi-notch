@@ -75,6 +75,8 @@ pub enum Update {
 
 pub enum Command {
     PlayPause,
+    /// Play, or pause.
+    Play(bool),
     Next,
     Previous,
     /// Seconds.
@@ -117,6 +119,8 @@ fn run(commands: &Receiver<Command>, updates: &Sender<Update>) {
                 if let Ok(session) = manager.GetCurrentSession() {
                     let result = match command {
                         Command::PlayPause => session.TryTogglePlayPauseAsync(),
+                        Command::Play(true) => session.TryPlayAsync(),
+                        Command::Play(false) => session.TryPauseAsync(),
                         Command::Next => session.TrySkipNextAsync(),
                         Command::Previous => session.TrySkipPreviousAsync(),
                         Command::Seek(seconds) => session.TryChangePlaybackPositionAsync((f64::from(seconds) * 10_000_000.) as i64),

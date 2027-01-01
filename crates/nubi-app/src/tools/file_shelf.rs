@@ -53,6 +53,10 @@ impl Shelf {
         }
         Ok(())
     }
+    /// The name of an item's own folder. It stays the same, also after a restart.
+    pub fn id(path: &Path) -> String {
+        path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned()
+    }
     /// Removes the item and deletes Nubi's copy. The original file is never touched.
     pub fn remove(&mut self, index: usize) {
         if index < self.paths.len() {
@@ -71,12 +75,7 @@ pub fn copy_in(dir: &Path, source: &Path) -> Result<PathBuf, String> {
         return Err(format!("{} cannot be copied", source.display()));
     }
     let name = source.file_name().ok_or_else(|| format!("{} cannot be copied", source.display()))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    // Zero padding keeps slot names in drop order when sorted as text.
-    let slot = dir.join(format!("{stamp:039}"));
-    std::fs::create_dir_all(&slot).map_err(|e| e.to_string())?;
+    let slot = new_slot(dir)?;
     let target = slot.join(name);
     let copied = if source.is_dir() { copy_dir(source, &target) } else { std::fs::copy(source, &target).map(|_| ()) };
     copied.map_err(|e| {
@@ -84,6 +83,51 @@ pub fn copy_in(dir: &Path, source: &Path) -> Result<PathBuf, String> {
         format!("Copy of {} failed: {e}", source.display())
     })?;
     Ok(target)
+}
+fn new_slot(dir: &Path) -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    // Zero padding keeps slot names in drop order when sorted as text.
+    let slot = dir.join(format!("{stamp:039}"));
+    std::fs::create_dir_all(&slot).map_err(|e| e.to_string())?;
+    Ok(slot)
+}
+/// Stores a file that came from a phone in a new slot. Nothing ever opens it but the person.
+pub fn receive(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let name = safe_name(name)?;
+    let slot = new_slot(dir)?;
+    let target = slot.join(&name);
+    std::fs::write(&target, bytes).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&slot);
+        format!("{name} could not be stored: {e}")
+    })?;
+    // Windows then warns before it runs, as with a download. Not every disk can keep this mark.
+    let _ = std::fs::write(slot.join(format!("{name}:Zone.Identifier")), "[ZoneTransfer]\r\nZoneId=3\r\n");
+    Ok(target)
+}
+/// A name from a phone as a file name of Windows. A path or a name of a device is refused.
+pub fn safe_name(name: &str) -> Result<String, String> {
+    const LONGEST: usize = 120; // The whole path must stay under the 260 that File Explorer takes.
+    let name = name.trim();
+    if name.is_empty() || name.contains(['/', '\\']) || name.chars().all(|c| c == '.') {
+        return Err("This file name cannot be used on the PC".into());
+    }
+    let name: String = name.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
+    // Windows drops dots and spaces at the end.
+    let mut name = name.trim_end_matches(['.', ' ']).to_string();
+    if name.chars().count() > LONGEST {
+        let (stem, kind) = name.rsplit_once('.').filter(|(_, kind)| kind.chars().count() <= 10).unwrap_or((&name, ""));
+        let end = if kind.is_empty() { String::new() } else { format!(".{kind}") };
+        name = stem.chars().take(LONGEST - end.chars().count()).collect::<String>() + &end;
+    }
+    // "NUL.txt" is the device too.
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let numbered = |device: &str| stem.strip_prefix(device).is_some_and(|rest| rest.chars().count() == 1 && rest.contains(|c: char| c.is_ascii_digit() || "¹²³".contains(c)));
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT") {
+        return Err("This file name cannot be used on the PC".into());
+    }
+    Ok(name)
 }
 fn copy_dir(source: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(target)?;
@@ -178,15 +222,14 @@ pub fn drag(hwnd: Option<HWND>, path: &Path) -> Result<(), String> {
     Ok(())
 }
 /// Windows' own picture of a file: a photo, a video frame, a PDF page. `None` where it has none.
-/// Slow for large files, so it runs off the UI thread.
-pub fn picture(path: &Path) -> Option<image::RgbaImage> {
+/// Slow for large files, so it runs off the UI thread. `edge`: its longest side in pixels.
+pub fn picture(path: &Path, edge: i32) -> Option<image::RgbaImage> {
     use windows::Win32::{Foundation::SIZE, Graphics::Gdi::*};
-    const EDGE: i32 = 184; // Twice the 92px it is drawn at.
     let _apartment = Apartment::enter().ok()?;
     let name = wide(path);
     unsafe {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
-        let bitmap = item.GetImage(SIZE { cx: EDGE, cy: EDGE }, SIIGBF_THUMBNAILONLY).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: edge, cy: edge }, SIIGBF_THUMBNAILONLY).ok()?;
         let mut info = BITMAP::default();
         let read = GetObjectW(bitmap.into(), std::mem::size_of::<BITMAP>() as i32, Some((&raw mut info).cast()));
         let (width, height) = (info.bmWidth, info.bmHeight.abs());
@@ -228,6 +271,28 @@ pub fn picture(path: &Path) -> Option<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn names_from_a_phone_stay_inside_the_shelf() {
+        for name in ["", "  ", ".", "..", "a/b.txt", "..\\b.txt", "C:\\b.txt", "NUL", "nul.txt", "com1", "LPT9.log", "Aux .txt", "COM².txt"] {
+            assert!(safe_name(name).is_err(), "{name}");
+        }
+        for (name, kept) in [("hours.docx", "hours.docx"), ("a:b?.txt", "a_b_.txt"), ("end. .", "end"), ("..rc", "..rc"), ("computer.txt", "computer.txt"), ("Ünï 日本.pdf", "Ünï 日本.pdf")] {
+            assert_eq!(safe_name(name).unwrap(), kept);
+        }
+        let long = safe_name(&format!("{}.jpeg", "x".repeat(300))).unwrap();
+        assert!(long.len() == 120 && long.ends_with("x.jpeg"));
+    }
+    #[test]
+    fn a_received_file_is_stored_and_marked_as_a_download() {
+        let store = std::env::temp_dir().join(format!("nubi-shelf-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&store);
+        let file = receive(&store, "hours.txt", b"9 to 5").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"9 to 5");
+        assert_eq!(Shelf::load(store.clone()).paths, std::slice::from_ref(&file), "the mark is not a second item");
+        assert_eq!(Shelf::id(&file).len(), 39);
+        assert!(receive(&store, "../x", b"").is_err());
+        std::fs::remove_dir_all(&store).unwrap();
+    }
     #[test]
     fn shelf_copies_files_and_folders_and_removes_only_copies() {
         let root = std::env::temp_dir().join(format!("nubi-shelf-unit-{}", std::process::id()));

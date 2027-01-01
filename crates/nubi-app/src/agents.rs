@@ -113,13 +113,14 @@ fn watch(host: &NativeHost, now: u64, awake: u64) {
         alerts.retain(|alert| state.settings.wants(&alert.provider));
         if state.settings.warn_limit {
             for usage in state.usage.values().filter(|usage| usage.status == "ok" && state.settings.wants(&usage.provider)) {
+                let key = nubi_core::accounts::key(&usage.provider, &usage.account);
                 for window in &usage.windows {
-                    let Some(out) = state.pace.should_warn(&usage.provider, window, now) else { continue };
+                    let Some(out) = state.pace.should_warn(&key, window, now) else { continue };
                     alerts.push(Alert {
                         ts: now,
                         provider: usage.provider.clone(),
                         kind: "limit".into(),
-                        title: "Limit will not last".into(),
+                        title: if usage.account.is_empty() { "Limit will not last".into() } else { format!("Limit of {} will not last", nubi_core::accounts::title(&key)) },
                         body: limit_words(out, window.resets_at.unwrap_or(out)),
                         session_key: None,
                         queued: false,

@@ -228,7 +228,6 @@ impl Notch {
     pub fn update(&mut self, ui: &NotchWindow) {
         let now = now_ms();
         self.sync_notice(ui);
-        self.host.today.show(ui);
         let data = ui.global::<NotchData>();
         let host = self.host.clone();
         let folder = with(&host, |state| {
@@ -269,10 +268,9 @@ impl Notch {
             sync(&self.sessions, sessions.iter().map(|session| session_row(session, self.working.get(&session.key).copied().unwrap_or(now), now)).collect());
             sync(
                 &self.providers,
-                ["claude", "codex"]
-                    .into_iter()
-                    .filter(|provider| settings.wants(provider))
-                    .map(|provider| provider_row(state, provider, now))
+                state.usage_keys()
+                    .iter()
+                    .map(|key| provider_row(state, key, now))
                     .collect(),
             );
             data.set_dnd(crate::host::dnd_active(state));
@@ -548,7 +546,6 @@ impl Notch {
             2 => f64::from(ui.get_usage_content_height()),
             4 => f64::from(ui.get_controls_content_height()),
             5 => f64::from(ui.get_music_content_height()),
-            7 => f64::from(ui.get_today_content_height()),
             _ => f64::from(ui.get_tools_content_height()),
         };
         let max = if ui.get_tab() != 2 {
@@ -640,7 +637,6 @@ pub(super) fn busy(ui: &NotchWindow) -> bool {
     !ui.get_menu_key().is_empty()
         || (ui.get_tab() == 1 && ui.global::<NotchData>().get_input_focused())
         || (ui.get_tab() == 4 && ui.global::<crate::ControlsData>().get_editing())
-        || (ui.get_tab() == 7 && tools.get_editing())
         || (ui.get_tab() == 6 && (tools.get_editing() || tools.get_picking() || tools.get_shelf_dragging()))
 }
 // Narrowest toast body (1px steps) that keeps its line count, so no space remains after the longest line.
@@ -671,8 +667,11 @@ fn narrowest(room: f32, target: f32, height: impl Fn(f32) -> f32) -> f32 {
     }
     lo as f32
 }
-pub(crate) fn provider_row(state: &Inner, provider: &str, now: u64) -> NotchProvider {
-    let usage = state.usage.get(provider);
+/// `key`: a provider, or one of its accounts.
+pub(crate) fn provider_row(state: &Inner, key: &str, now: u64) -> NotchProvider {
+    let (provider, account) = nubi_core::accounts::parts(key);
+    let mine = |session: &nubi_core::state::Session| session.provider == provider && session.account == account;
+    let usage = state.usage.get(key);
     let session = usage.and_then(|usage| {
         usage
             .windows
@@ -684,17 +683,17 @@ pub(crate) fn provider_row(state: &Inner, provider: &str, now: u64) -> NotchProv
     let activity = if state
         .pending
         .values()
-        .any(|pending| pending.provider == provider)
+        .any(|pending| state.sessions.get(&pending.session_key).map_or(pending.provider == provider && account.is_empty(), &mine))
         || state
             .sessions
             .values()
-            .any(|session| session.provider == provider && session.state == "waiting")
+            .any(|session| mine(session) && session.state == "waiting")
     {
         "attention"
     } else if state
         .sessions
         .values()
-        .any(|session| session.provider == provider && session.state == "working")
+        .any(|session| mine(session) && session.state == "working")
     {
         "working"
     } else {
@@ -748,15 +747,10 @@ pub(crate) fn provider_row(state: &Inner, provider: &str, now: u64) -> NotchProv
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let (forecast, low) = forecast(state, provider, now);
+    let (forecast, low) = forecast(state, key, now);
     NotchProvider {
         provider: provider.into(),
-        name: if provider == "claude" {
-            "Claude"
-        } else {
-            "Codex"
-        }
-        .into(),
+        name: nubi_core::accounts::title(key).into(),
         text: session
             .map(|window| format!("{:.0}%", window.used_percent.round()))
             .unwrap_or_else(|| if status == "loading" { "…" } else { "—" }.into())
@@ -784,7 +778,7 @@ pub(crate) fn provider_row(state: &Inner, provider: &str, now: u64) -> NotchProv
             .unwrap_or_else(|| "Reading usage…".into())
             .into(),
         windows: model(windows),
-        story: usage_story(state, provider, now),
+        story: usage_story(state, key, now),
         forecast: forecast.into(),
         forecast_low: low,
     }
@@ -1130,7 +1124,7 @@ mod tests {
         let story = |five: (f64, i64), week: (f64, i64), status: &str| {
             let window = |label: &str, (used, hours): (f64, i64)| nubi_core::state::Window { id: label.into(), label: label.into(), used_percent: used, resets_at: Some(noon + hours * HOUR) };
             with(&host, |state| {
-                state.usage.insert("claude".into(), nubi_core::state::Usage { provider: "claude".into(), status: status.into(), fetched_ms: None, message: None, windows: vec![window("5h", five), window("7d", week)] });
+                state.usage.insert("claude".into(), nubi_core::state::Usage { provider: "claude".into(), account: String::new(), status: status.into(), fetched_ms: None, message: None, windows: vec![window("5h", five), window("7d", week)] });
                 usage_story(state, "claude", noon as u64 * 1000)
             })
         };
@@ -1156,6 +1150,25 @@ mod tests {
         assert_eq!(said(&used), ["Used up".to_string(), format!("Back {}", at(2)), "Runs out today".into()]);
         let old = story((7., 2), (91., 73), "error"); // Old numbers say nothing about the time ahead.
         assert_eq!(said(&old), ["7% used".to_string(), format!("Resets {}", at(2)), "Resets Saturday".into()]);
+    }
+    #[test]
+    fn two_claude_accounts_do_not_mix() {
+        use nubi_core::host::Host;
+        let (host, _) = crate::host::NativeHost::from_settings(Default::default());
+        let now = nubi_core::state::now_ms();
+        let tell = |account: &str, used: f64| {
+            host.on_hook(&HookMsg { provider: "claude".into(), event: "StatusLine".into(), account: account.into(), tool_input: Some(serde_json::json!({"five_hour": {"used_percentage": used, "resets_at": now / 1000 + 3600}})), ..Default::default() });
+        };
+        for _ in 0..2 {
+            tell(&nubi_core::accounts::here(), 65.);
+            tell(".claude-account2", 12.);
+        }
+        with(&host, |state| {
+            state.on_event(&HookMsg { provider: "claude".into(), session_id: "b".into(), event: "UserPromptSubmit".into(), account: ".claude-account2".into(), ..Default::default() });
+            let rows: Vec<_> = state.usage_keys().iter().map(|key| provider_row(state, key, now)).collect();
+            let said: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.provider.as_str(), row.session, row.activity.as_str())).collect();
+            assert_eq!(said, [("Claude", "claude", 65., ""), ("Claude account2", "claude", 12., "working"), ("Codex", "codex", 0., "")]);
+        });
     }
     #[test]
     fn the_usage_line_keeps_its_marks_while_usage_grows() {

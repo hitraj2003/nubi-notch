@@ -235,7 +235,7 @@ fn fixture() -> (
             s.usage.insert(
                 provider.into(),
                 Usage {
-                    provider: provider.into(),
+                    provider: provider.into(), account: String::new(),
                     status: "ok".into(),
                     fetched_ms: Some(now_ms() - 80000),
                     windows: [

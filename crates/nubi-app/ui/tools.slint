@@ -503,6 +503,8 @@ component Daily inherits Rectangle {
             Switcher { width: root.side ? 128px : 160px; names: ["Short", "Long"]; current: DailyData.length; chosen(index) => { DailyData.length = index; } }
             Rectangle { horizontal-stretch: 1; }
             Round { glyph: "out"; ink: Theme.ink-2; label: "Open in the Nubi window"; hint: "Open in the Nubi window"; clicked => { ToolsData.open-daily(); } }
+            // Needs no internet, which Claude and Codex do. A narrow edge has room for it only after they failed.
+            if DailyData.writer != "" && (!root.side || DailyData.error != "") : Chip { text: root.side ? "List" : "Make a list"; label: "Make a list"; enabled: DailyData.any-ticked; clicked => { DailyData.make-list(); } }
             Chip { strong: true; enabled: !DailyData.writing && DailyData.any-ticked;
                 text: DailyData.writing ? "Writing…" : DailyData.writer == "" ? "Make a list" : DailyData.error != "" ? "Try again" : DailyData.written ? "Write again" : "Write summary";
                 clicked => { if DailyData.writer == "" { DailyData.make-list(); } else { DailyData.write(); } } }

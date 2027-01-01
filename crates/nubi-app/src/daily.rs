@@ -78,15 +78,7 @@ struct Page {
 impl Page {
     /// The brief with only the work of the picked agents. Commits and the person's own lines always count.
     fn picked(&self) -> Brief {
-        let mut brief = self.brief.clone();
-        for project in &mut brief.projects {
-            match self.without.as_str() {
-                "claude" => project.lines = std::mem::take(&mut project.only_codex),
-                "codex" => project.lines = std::mem::take(&mut project.only_claude),
-                _ => {}
-            }
-        }
-        brief
+        picked(self.brief.clone(), &self.without)
     }
     /// Which text is on show.
     fn on_show(&self) -> Option<usize> {
@@ -95,8 +87,22 @@ impl Page {
     }
     /// The one agent that is picked writes, if it is installed; with both, the first one that is.
     fn writer(&self) -> Option<&String> {
-        self.writers.iter().find(|w| **w != self.without).or(self.writers.first())
+        writer(&self.writers, &self.without)
     }
+}
+
+fn picked(mut brief: Brief, without: &str) -> Brief {
+    for project in &mut brief.projects {
+        match without {
+            "claude" => project.lines = std::mem::take(&mut project.only_codex),
+            "codex" => project.lines = std::mem::take(&mut project.only_claude),
+            _ => {}
+        }
+    }
+    brief
+}
+fn writer<'a>(writers: &'a [String], without: &str) -> Option<&'a String> {
+    writers.iter().find(|w| **w != without).or(writers.first())
 }
 
 thread_local! {
@@ -463,6 +469,92 @@ fn commit() {
         }
         save(page);
     });
+}
+
+/// The names of `daily::FORMATS`, as `DailyData.formats` has them.
+const NAMES: [&str; daily::FORMATS.len()] = ["Bullets", "Paragraphs", "Standup", "Team chat", "Email", "My style"];
+
+/// Today for a phone, with the ticks of the page.
+pub(crate) struct ForPhone {
+    env: Env,
+    date: NaiveDate,
+    without: String,
+    /// None: the page has not read it.
+    day: Option<Day>,
+}
+
+/// On the UI thread. The rest of the work is not done there.
+pub(crate) fn for_phone() -> ForPhone {
+    let date = Local::now().date_naive();
+    PAGE.with_borrow(|page| ForPhone { env: page.env.clone(), date, without: page.without.clone(), day: (page.loaded && page.date == Some(date)).then(|| page.day.clone()) })
+}
+
+impl ForPhone {
+    fn read(&mut self) -> (Brief, Day) {
+        let day = self.day.take().unwrap_or_else(|| daily::load(&self.env.data, &self.date));
+        (picked((self.env.brief)(self.date), &self.without), day)
+    }
+
+    pub(crate) fn lines(mut self) -> serde_json::Value {
+        let (brief, day) = self.read();
+        let style = daily::load_style(&self.env.data);
+        let format = daily::load_format(&self.env.data, &style);
+        let lines: Vec<_> = daily::chosen(&brief, &day).into_iter().flat_map(|(project, lines)| lines.into_iter().map(move |line| {
+            let start = [line.kind.as_str(), project.as_str()].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" in ");
+            // Said as in the plain list: the phone makes its own from these words.
+            let end = match line.state.as_str() { "failed" => " - failed", "unfinished" => " - not finished", _ => "" };
+            let text = if start.is_empty() { format!("{}{end}", line.text) } else { format!("{start}: {}{end}", line.text) };
+            serde_json::json!({ "id": line.id, "text": text })
+        })).collect();
+        // The phone starts with the first one: that is the one picked here.
+        let mut formats: Vec<_> = daily::FORMATS.iter().zip(NAMES).filter(|((key, _), _)| *key != "style" || !style.trim().is_empty()).collect();
+        formats.sort_by_key(|((key, _), _)| *key != format);
+        serde_json::json!({ "lines": lines, "formats": formats.into_iter().map(|(_, name)| name).collect::<Vec<_>>() })
+    }
+
+    /// Asks the person's own Claude or Codex. Only the lines with these ids are told.
+    pub(crate) fn write(mut self, format: &str, ids: &[&str]) -> Result<(NaiveDate, Report), String> {
+        let at = NAMES.iter().position(|name| *name == format).ok_or("The PC does not know this format")?;
+        let style = daily::load_style(&self.env.data);
+        let (brief, mut day) = self.read();
+        let all: Vec<Line> = daily::chosen(&brief, &day).into_iter().flat_map(|(_, lines)| lines).collect();
+        if !all.iter().any(|line| ids.contains(&line.id.as_str())) {
+            return Err("Choose at least one line".into());
+        }
+        day.left_out.extend(all.into_iter().map(|line| line.id).filter(|id| !ids.contains(&id.as_str())));
+        let writers = (self.env.writers)();
+        let by = writer(&writers, &self.without).ok_or("Claude or Codex is needed on the PC to write this")?;
+        let prompt = daily::prompt(&brief, &day, false, daily::FORMATS[at].0, &style);
+        let text = (self.env.ask)(by, &prompt).map_err(|error| format!("The summary could not be written: {error}"))?;
+        let text = if style.contains("**") { text } else { text.replace("**", "") };
+        Ok((self.date, Report { made_ms: now_ms(), by: by.clone(), long: false, text }))
+    }
+}
+
+/// On the UI thread: a text a phone asked for joins the others of its day.
+pub(crate) fn add_report(date: NaiveDate, report: Report) {
+    commit();
+    let elsewhere = PAGE.with_borrow_mut(|page| {
+        if !page.loaded || page.date != Some(date) {
+            return Some((page.env.data.clone(), report));
+        }
+        page.day.reports.push(report);
+        page.at = None;
+        save(page);
+        None
+    });
+    match elsewhere {
+        Some((data, report)) => background(move || append(&data, &date, report), |()| {}),
+        None => show(),
+    }
+}
+fn append(data: &Path, date: &NaiveDate, report: Report) {
+    let _one = SAVING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut day = daily::load(data, date);
+    day.reports.push(report);
+    if let Err(error) = daily::save(data, &day) {
+        eprintln!("[nubi] daily: {error}");
+    }
 }
 
 /// Changes a model in place, so that rows keep their focus and a half-done click.

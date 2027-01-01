@@ -1555,7 +1555,7 @@ fn live_notch_decisions_folding_edges_and_physical_renders() {
             state.usage.insert(
                 provider.into(),
                 nubi_core::state::Usage {
-                    provider: provider.into(),
+                    provider: provider.into(), account: String::new(),
                     status: "ok".into(),
                     fetched_ms: Some(stamp),
                     message: None,
@@ -1900,7 +1900,7 @@ fn source_fixture_typography_and_dimensions() {
             state.usage.insert(
                 provider.into(),
                 nubi_core::state::Usage {
-                    provider: provider.into(),
+                    provider: provider.into(), account: String::new(),
                     status: "ok".into(),
                     fetched_ms: Some(stamp),
                     message: None,

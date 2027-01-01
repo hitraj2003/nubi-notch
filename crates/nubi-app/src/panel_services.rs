@@ -46,7 +46,15 @@ pub fn connect(panel: &ParityPanel, owner: Rc<RefCell<Panel>>, services: Service
                 let enabled=with(&services.host,|s|!*s.hooks.get(key.as_str()).unwrap_or(&false));
                 nubi_core::hooks_config::set_enabled(&key,enabled).map(|()|{with(&services.host,|s|{s.hooks.insert(key.to_string(),enabled);});services.host.emit_state();})
             },
-            "connect"|"disconnect"=>crate::today::action(&services.host,&key,action=="connect"),
+            "phone"=>crate::phone::switch(&services.host,&services.runtime,key=="on"),
+            "phone-code"=>{services.host.phone.code(&services.host,&services.runtime,key!="cancel");Ok(())},
+            "phone-remove"=>services.host.phone.remove(&key),
+            "phone-can"=>crate::phone::switch_can(&services.host,&key),
+            "phone-terminal-close"=>{crate::phone::terminal::close_all(&services.host);Ok(())},
+            "phone-wifi"=>{services.host.phone.allow_wifi(&services.host);Ok(())},
+            "phone-folders"=>{services.host.phone.look_for_folders(&services.host);Ok(())},
+            "phone-folder"=>crate::phone::switch_folder(&services.host,&key),
+            "phone-browse"=>{crate::phone::browse(&services.host,crate::ui::hwnd(panel.window()));Ok(())},
             "jump"|"new"|"compact"|"cancel-compact"|"close"=>{
                 let host=services.host.clone();let key=key.to_string();let action=action.to_string();let weak=weak.clone();
                 std::thread::spawn(move||{let result=crate::notch::actions::session_action(&host,&key,&action);if let Err(error)=&result {with(&host,|s|{if let Some(session)=s.sessions.get_mut(&key){session.action_error=Some(error.clone());}});host.emit_state();}let _=weak.upgrade_in_event_loop(move|panel|panel.global::<PanelData>().set_action_status(result.err().unwrap_or_default().into()));});Ok(())

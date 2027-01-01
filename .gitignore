@@ -20,3 +20,6 @@ secrets/
 /target/
 
 /old-nubi/
+
+# The phone apps have their own repositories: nubi-android and nubi-ios
+/phone/

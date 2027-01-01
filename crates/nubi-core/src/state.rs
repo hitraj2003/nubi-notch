@@ -14,8 +14,12 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The event of a session that Nubi found in Claude's own list.
+const FOUND: &str = "Found";
 const STALE_MS: u64 = 2 * 3600 * 1000;
 const DROP_MS: u64 = 12 * 3600 * 1000;
+/// Longer than one step of a sub-agent usually takes. It counts again with its next step.
+const HELPER_MS: u64 = 15 * 60 * 1000;
 const MAX_ALERTS: usize = 50;
 
 #[derive(Serialize, Clone, Debug)]
@@ -40,6 +44,11 @@ pub struct Session {
     pub last_event: String,
     pub last_event_ms: u64,
     pub subagents: i32,
+    /// Its sub-agents that can be told apart, and when each was last heard of.
+    #[serde(skip)]
+    pub helpers: HashMap<String, u64>,
+    /// The Claude account it runs with. Empty for the main one.
+    pub account: String,
     pub context_tokens: Option<u64>,
     #[serde(skip)]
     pub pids: Vec<u32>,
@@ -118,7 +127,7 @@ pub struct Alert {
 /// A quiet question under the closed notch. It stays until it is answered.
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct Notice {
-    /// "crash" | "daily" | "meeting". There is one of each at most.
+    /// "crash" | "daily". There is one of each at most.
     pub id: String,
     pub title: String,
     pub yes: String,
@@ -137,6 +146,8 @@ pub struct Window {
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Usage {
     pub provider: String,
+    /// The Claude account it belongs to. Empty for the main one.
+    pub account: String,
     /// "ok" | "needs_auth" | "unavailable" | "error" | "backoff" | "disabled"
     pub status: String,
     pub message: Option<String>,
@@ -148,8 +159,8 @@ pub struct Usage {
 #[derive(Default)]
 pub struct Inner {
     pub settings: Settings,
-    /// Last time Claude usage came from the status line (ms). While recent, the API is not polled.
-    pub claude_live_ms: u64,
+    /// Last time the status line told the usage of an account (ms), by usage key. While recent, the API is not polled.
+    pub live_ms: HashMap<String, u64>,
     pub sessions: BTreeMap<String, Session>,
     pub pending: HashMap<u64, Pending>,
     pub missed: Vec<Missed>,
@@ -288,6 +299,8 @@ impl Inner {
             last_event: String::new(),
             last_event_ms: now,
             subagents: 0,
+            helpers: HashMap::new(),
+            account: String::new(),
             context_tokens: None,
             pids: vec![],
             window: 0,
@@ -307,6 +320,9 @@ impl Inner {
             s.cwd = m.cwd.clone();
         }
         s.folder = folder_of(&s.cwd);
+        if !m.account.is_empty() {
+            s.account = crate::accounts::known(&m.account);
+        }
         if m.window != 0 {
             s.window = m.window;
         }
@@ -325,6 +341,11 @@ impl Inner {
         }
         s.last_event = m.event.clone();
         s.last_event_ms = now;
+        // Whatever a sub-agent does shows that it runs, also when Nubi missed its start.
+        if let Some(id) = m.agent_id.as_ref().filter(|_| matches!(m.event.as_str(), "SubagentStart" | "PreToolUse" | "PostToolUse" | "PermissionRequest")) {
+            s.helpers.insert(id.clone(), now);
+            s.subagents = s.helpers.len() as i32;
+        }
         if m.event == "UserPromptSubmit" && s.name.is_empty() {
             s.name = first_words(m.message.as_deref().unwrap_or(""));
         }
@@ -398,12 +419,22 @@ impl Inner {
                 Some(mk("stopped", "Stopped early", s.activity.clone()))
             }
             "SubagentStart" => {
-                s.subagents += 1;
+                if m.agent_id.is_none() {
+                    s.subagents += 1;
+                }
                 s.state = "working".into();
                 None
             }
             "SubagentStop" => {
-                s.subagents = (s.subagents - 1).max(0);
+                match &m.agent_id {
+                    // One that never started here is Claude's own, not a helper.
+                    Some(id) => {
+                        if s.helpers.remove(id).is_some() {
+                            s.subagents = s.helpers.len() as i32;
+                        }
+                    }
+                    None => s.subagents = (s.subagents - 1).max(0),
+                }
                 None
             }
             "PermissionRequest" => {
@@ -534,15 +565,65 @@ impl Inner {
             .map_err(|_| "hook already gone".to_string())
     }
 
+    /// Takes in the open sessions Claude lists itself: started before Nubi, in an editor, or silent so far.
+    /// Once a session tells about itself, its events count and not this list.
+    pub fn meet(&mut self, open: &[crate::accounts::Open]) {
+        for one in open {
+            let key = format!("claude:{}", one.session_id);
+            let state = if one.working { "working" } else { "idle" };
+            if let Some(session) = self.sessions.get_mut(&key) {
+                if session.last_event == FOUND && session.state != state {
+                    session.state = state.into();
+                    session.last_event_ms = now_ms();
+                }
+                continue;
+            }
+            // The list can be behind: this process goes on with another session by now.
+            if self.sessions.values().any(|session| session.action_target.as_ref().is_some_and(|target| target.pid == one.pid)) {
+                continue;
+            }
+            let Some(target) = crate::session_actions::find_target("claude", &[one.pid]).filter(|target| target.born == one.born) else { continue };
+            self.on_event(&HookMsg {
+                provider: "claude".into(),
+                event: FOUND.into(),
+                session_id: one.session_id.clone(),
+                cwd: Some(one.cwd.clone()),
+                transcript_path: one.transcript.clone(),
+                ..Default::default()
+            });
+            if let Some(session) = self.sessions.get_mut(&key) {
+                session.pids = crate::winutil::ancestors_of(one.pid);
+                session.action_target = Some(target);
+                session.account = one.account.clone();
+                session.state = state.into();
+            }
+        }
+    }
+
+    /// Usage keys in the order they are shown: Claude, its other accounts, Codex.
+    pub fn usage_keys(&self) -> Vec<String> {
+        let mut keys = vec!["claude".to_string()];
+        keys.extend(self.usage.keys().filter(|key| key.starts_with("claude:")).cloned());
+        keys.push("codex".into());
+        keys.retain(|key| self.settings.wants(crate::accounts::parts(key).0));
+        keys
+    }
+
     pub fn sweep(&mut self) {
         let now = now_ms();
         self.sessions
-            .retain(|_, s| now.saturating_sub(s.last_event_ms) < DROP_MS);
+            .retain(|_, s| now.saturating_sub(s.last_event_ms) < DROP_MS || s.action_target.as_ref().is_some_and(|target| target.alive()));
         // A closed terminal says nothing. A background session goes on without its process.
         let asking: Vec<_> = self.pending.values().map(|p| p.session_key.clone()).collect();
         self.sessions
             .retain(|key, s| s.job.is_some() || asking.contains(key) || s.action_target.as_ref().is_none_or(|target| target.alive()));
         for s in self.sessions.values_mut() {
+            // Stopped with Esc, a sub-agent does not say that it ended.
+            let before = s.helpers.len();
+            s.helpers.retain(|_, heard| now.saturating_sub(*heard) < HELPER_MS);
+            if s.helpers.len() != before {
+                s.subagents = s.helpers.len() as i32;
+            }
             // A title can come after the last event of a short session.
             if !s.titled && now.saturating_sub(s.last_event_ms) < 5 * 60_000 {
                 s.refresh_name(now);
@@ -948,6 +1029,52 @@ mod tests {
         ask.message = Some("yes".into());
         st.on_event(&ask);
         assert_eq!(st.sessions["claude:s1"].name, "Fix the login page");
+    }
+
+    #[test]
+    fn helpers_are_counted_one_by_one() {
+        let mut st = Inner::default();
+        let of = |event: &str, id: &str| HookMsg { agent_id: Some(id.into()), ..msg(event) };
+        let count = |st: &Inner| st.sessions["claude:s1"].subagents;
+        st.on_event(&msg("UserPromptSubmit"));
+        st.on_event(&of("SubagentStart", "a"));
+        st.on_event(&of("SubagentStart", "b"));
+        st.on_event(&of("PreToolUse", "b"));
+        assert_eq!(count(&st), 2);
+        // Nubi was started after this one.
+        st.on_event(&of("PostToolUse", "c"));
+        assert_eq!(count(&st), 3);
+        st.on_event(&of("SubagentStop", "unknown"));
+        st.on_event(&of("SubagentStop", "a"));
+        assert_eq!(count(&st), 2);
+        *st.sessions.get_mut("claude:s1").unwrap().helpers.get_mut("b").unwrap() = 1;
+        st.sweep();
+        assert_eq!(count(&st), 1, "one that was stopped without a word");
+        // Codex may not say which one.
+        for (event, left) in [("SubagentStart", 2), ("SubagentStop", 1)] {
+            st.on_event(&msg(event));
+            assert_eq!(count(&st), left);
+        }
+    }
+
+    #[test]
+    fn an_open_session_is_met_before_its_first_event() {
+        let mut st = Inner::default();
+        let open = |id: &str, pid: u32, born: u64, working: bool| crate::accounts::Open {
+            account: ".claude-account2".into(), session_id: id.into(), cwd: "C:\\work\\shop".into(), pid, born, working, transcript: None,
+        };
+        // A file that stayed behind: this process is not Claude.
+        st.meet(&[open("s1", std::process::id(), 1, true)]);
+        assert!(st.sessions.is_empty());
+        let found = HookMsg { event: FOUND.into(), ..msg("SessionStart") };
+        st.on_event(&found);
+        assert_eq!(st.sessions["claude:s1"].state, "idle");
+        st.meet(&[open("s1", 4, 1, true)]);
+        assert_eq!(st.sessions["claude:s1"].state, "working");
+        // From its first event on, only its events count.
+        st.on_event(&msg("Stop"));
+        st.meet(&[open("s1", 4, 1, true)]);
+        assert_eq!(st.sessions["claude:s1"].state, "done");
     }
 
     #[test]

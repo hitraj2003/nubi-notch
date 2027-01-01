@@ -23,13 +23,14 @@ mod pace;
 mod panel_logic;
 mod panel_services;
 mod panel_settings;
+mod firewall;
+mod phone;
 mod screen;
 mod shape;
 mod singleton;
 mod sounds;
 mod surface;
 mod spring;
-mod today;
 mod tray;
 mod ui;
 #[cfg(test)]
@@ -74,6 +75,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
+        Some(firewall::ARGUMENT) => std::process::exit(firewall::add_rule()),
         Some("--find-window") => {
             std::process::exit(i32::from(session_actions::window_helper(&arguments).is_err()))
         }
@@ -133,7 +135,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             nubi_core::poller::start(worker_host.clone());
             agents::start(worker_host.clone());
             daily::start(worker_host.clone());
-            today::start(worker_host.clone());
+            phone::start(&worker_host);
             updater::start(worker_host);
             let _ = stop.await;
         });

@@ -23,13 +23,41 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// Session window candidates: visible console owner first, then parents nearest first.
 /// Excludes self and the desktop shell; a hidden console owner is a final fallback.
 pub fn ancestors() -> Vec<u32> {
+    let (mut out, shell) = parents(unsafe { GetCurrentProcessId() });
+    // A new console can inherit ancestors from an unrelated terminal. Prefer its visible
+    // root owner. Pseudoconsole message windows are hidden; keep ancestor fallback for
+    // Windows Terminal and integrated terminals instead of treating them as visible hosts.
+    unsafe {
+        let con = GetConsoleWindow();
+        if !con.is_null() {
+            let top = GetAncestor(con, GA_ROOTOWNER);
+            let top = if top.is_null() { con } else { top };
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(top, &mut pid);
+            if !shell.contains(&pid) {
+                add_console_host(&mut out, pid, IsWindowVisible(top) != 0);
+            }
+        }
+    }
+    out
+}
+
+/// An agent's process and its parents, nearest first: what its own hook would send.
+pub fn ancestors_of(pid: u32) -> Vec<u32> {
+    let mut all = parents(pid).0;
+    all.insert(0, pid);
+    all
+}
+
+/// The parents of a process, and the processes of the desktop shell, which are left out.
+fn parents(mut cur: u32) -> (Vec<u32>, Vec<u32>) {
     let mut parent: HashMap<u32, u32> = HashMap::new();
     // explorer.exe: the shell. Its windows are File Explorer folders, never the terminal.
     let mut shell: Vec<u32> = vec![];
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return vec![];
+            return (vec![], vec![]);
         }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
@@ -54,7 +82,6 @@ pub fn ancestors() -> Vec<u32> {
         CloseHandle(snap);
     }
     let mut out = vec![];
-    let mut cur = unsafe { GetCurrentProcessId() };
     for _ in 0..16 {
         match parent.get(&cur) {
             Some(&p) if p != 0 && !out.contains(&p) && !shell.contains(&p) => {
@@ -64,22 +91,7 @@ pub fn ancestors() -> Vec<u32> {
             _ => break,
         }
     }
-    // A new console can inherit ancestors from an unrelated terminal. Prefer its visible
-    // root owner. Pseudoconsole message windows are hidden; keep ancestor fallback for
-    // Windows Terminal and integrated terminals instead of treating them as visible hosts.
-    unsafe {
-        let con = GetConsoleWindow();
-        if !con.is_null() {
-            let top = GetAncestor(con, GA_ROOTOWNER);
-            let top = if top.is_null() { con } else { top };
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(top, &mut pid);
-            if !shell.contains(&pid) {
-                add_console_host(&mut out, pid, IsWindowVisible(top) != 0);
-            }
-        }
-    }
-    out
+    (out, shell)
 }
 
 /// Visible top-level window that owns this process's console, or 0 when hidden or absent.

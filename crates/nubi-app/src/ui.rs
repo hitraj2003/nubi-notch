@@ -722,8 +722,7 @@ pub fn run(
     models(&ui, &host);
     let controls = crate::controls::Controls::connect(&ui);
     let music = crate::media::Music::connect(&ui);
-    let _tools = crate::tools::Tools::connect(&ui, host.clone());
-    host.today.bind(&ui, &host);
+    let tools = crate::tools::Tools::connect(&ui, host.clone());
     let notch = Notch::connect(&ui, host.clone());
     let weak = ui.as_weak();
     ui.global::<crate::NotchData>().on_focus_input(move || {
@@ -935,6 +934,8 @@ pub fn run(
     crate::pace::set(Some(timer.clone()));
     let mut pace = crate::pace::Pace::new(start);
     let mut initial = action;
+    let phone_tools = tools.clone();
+    let mut phone_shown = Instant::now();
     timer.start(TimerMode::Repeated, crate::pace::FAST, move || {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -957,6 +958,7 @@ pub fn run(
         if let Some(action) = initial.take() {
             let _ = surfaces.borrow_mut().activate(action);
         }
+        let stage = crate::host::Stage { ui: &ui, controls: &controls, music: &music, tools: &phone_tools };
         for event in events.try_iter().take(64) {
             let result = match event {
                 UiEvent::Activate(action) => surfaces.borrow_mut().activate(action),
@@ -988,6 +990,11 @@ pub fn run(
                 }
                 UiEvent::Update => {
                     notch.borrow_mut().update_notice(&ui);
+                    Ok(())
+                }
+                UiEvent::Phone(job) => {
+                    job.run(&stage);
+                    stage.show_phone(&host);
                     Ok(())
                 }
             };
@@ -1060,7 +1067,7 @@ pub fn run(
             }
             focused = active;
             let mut settings = with(&host, |state| state.settings.clone());
-            crate::screen::track(now);
+            crate::screen::track(now, settings.follow_screen);
             crate::screen::follow_windows(settings.apps_follow);
             // An open notch, or one under the pointer, stays where the person uses it.
             if !settings.follow_screen || !(ui.get_opened() || inside || active || notch.borrow().dragging) {
@@ -1124,6 +1131,11 @@ pub fn run(
             }
             if let Ok(mut controls) = controls.try_borrow_mut() {
                 controls.poll(&ui);
+            }
+            // A phone is told every 0.4 s: an open notch turns more often than that.
+            if now.saturating_duration_since(phone_shown) >= Duration::from_millis(400) {
+                phone_shown = now;
+                stage.show_phone(&host);
             }
         }
         let mut motion = motion.borrow_mut();
@@ -1201,7 +1213,7 @@ pub fn run(
     });
     let result = slint::run_event_loop();
     crate::backdrop::under(crate::backdrop::NOTCH, 0, None);
-    _tools.borrow_mut().shutdown();
+    tools.borrow_mut().shutdown();
     result?;
     crate::pace::set(None);
     timer.stop();
