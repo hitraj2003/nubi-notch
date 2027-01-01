@@ -16,7 +16,7 @@ without leaving the window you are in.
 
 [**Download for Windows**](https://github.com/hitraj2003/nubi-notch/releases/latest) ·
 [**Android**](https://github.com/hitraj2003/nubi-android/releases/latest) ·
-[**iPhone**](https://github.com/hitraj2003/nubi-ios) ·
+[**iPhone**](https://github.com/hitraj2003/nubi-ios/releases/latest) ·
 [What it does](#what-it-does) ·
 [What may come next](#what-may-come-next) ·
 [Questions](#questions) ·
@@ -88,7 +88,7 @@ See your agents, answer them and check your limits from your phone, over an encr
 PC. This is an early version.
 
 - **Android**: download the app from its [latest release](https://github.com/hitraj2003/nubi-android/releases/latest).
-- **iPhone**: not in the App Store yet. The [project page](https://github.com/hitraj2003/nubi-ios) says how to build it yourself.
+- **iPhone**: not in the App Store yet. Download the `.ipa` from its [latest release](https://github.com/hitraj2003/nubi-ios/releases/latest) and install it with Sideloadly and your own Apple ID. The [steps](https://github.com/hitraj2003/nubi-ios#install) are on its page.
 
 Then open Nubi's settings on the PC, go to **Connections**, turn on **Phone** and press **Show the code**.
 
@@ -126,7 +126,7 @@ These are ideas we are working towards. They have no dates, and some may change 
 
 **For your phone**
 
-- **Nubi for iPhone in the App Store**: today you have to build it yourself.
+- **Nubi for iPhone in the App Store**: today you install it from your computer, and with a free Apple ID again every 7 days.
 
 **For the notch**
 
